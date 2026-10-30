@@ -566,10 +566,12 @@ def build() -> gr.Blocks:
                                      info="작품별 식자 설정(글꼴·크기·줄간격)")
                 renderer = gr.Dropdown(["pillow", "both", "pillow,anytext", "pillow,qwen"], value="pillow", label="렌더러")
                 force = gr.Checkbox(label="JSON이 있어도 다시 분석 (--force)")
-                rerender = gr.Checkbox(label="JSON만으로 다시 그리기 (--rerender)")
+                rerender = gr.Checkbox(label="JSON만으로 다시 그리기 (--rerender)",
+                                       info="디버그를 켜고 돌려 둔 작업 폴더(<이름>_ko/json)가 있어야 한다")
             with gr.Row():
-                debug_cb = gr.Checkbox(label="디버그 그림 남기기",
-                                       info="<작업폴더>/debug/ 에 글자 상자·말풍선 상자·글자 자리를 겹쳐 그린다")
+                debug_cb = gr.Checkbox(label="디버그: 작업 폴더·그림 남기기",
+                                       info="<이름>_ko/ 에 src·json·clean 을 남기고 debug/ 에 글자 상자·말풍선 상자를 겹쳐 그린다. "
+                                            "끄면 결과(zip 또는 이미지 폴더)만 남는다. 검수·내보내기 탭은 남긴 작업만 다룬다")
                 zip_cb = gr.Checkbox(label="결과를 zip 으로", value=True,
                                      info="zip/cbz 입력은 원래부터 zip 으로 나온다. 폴더 입력도 zip 으로 만든다")
                 front_cb = gr.Checkbox(label="표지·속표지 건너뛰기", value=True,
@@ -589,9 +591,10 @@ def build() -> gr.Blocks:
                           [prog, log])
 
         with gr.Tab("내보내기"):
-            gr.Markdown("작업 폴더에는 중간 산출물(json·clean·src)이 함께 있다. "
+            gr.Markdown("디버그를 켜고 돌린 작업 폴더에는 중간 산출물(json·clean·src)이 함께 있다. "
                         "여기서는 **렌더 결과만** 원래 이름으로 뽑아낸다. "
-                        "zip 입력으로 만든 작업은 원본 압축의 항목 이름·순서를 그대로 쓴다.")
+                        "zip 입력으로 만든 작업은 원본 압축의 항목 이름·순서를 그대로 쓴다. "
+                        "(디버그를 끄고 돌린 실행은 이미 결과만 남아 있어 여기 나오지 않는다)")
             with gr.Row():
                 work_dd = gr.Dropdown(list_works(DEFAULT_OUT), label="작업", scale=4)
                 exp_rend = gr.Dropdown([], label="렌더러", scale=1)

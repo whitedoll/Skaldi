@@ -92,7 +92,7 @@ uv run python -m skaldi a.zip b.zip      # 여러 개를 한 번에 (모델은 �
 | 옵션 | 쓰임 |
 |---|---|
 | `--files 08.webp 09.webp` | 그 파일만 처리 (표지 건너뛰기도 자동으로 꺼진다) |
-| `--rerender` | 모델을 돌리지 않고 저장된 JSON으로 다시 그리기만 |
+| `--rerender` | 모델을 돌리지 않고 저장된 JSON으로 다시 그리기만 (`--debug` 로 남긴 작업 폴더가 필요) |
 | `--force` | JSON이 있어도 처음부터 다시 분석 |
 | `--out-root D:/결과` | 저장 폴더 지정 → `D:/결과/<이름>_ko/` |
 | `--out D:/결과/여기` | 그 폴더에 바로 (이름 접미사 없음, 입력 하나일 때만) |
@@ -101,25 +101,37 @@ uv run python -m skaldi a.zip b.zip      # 여러 개를 한 번에 (모델은 �
 | `--config config_book.yaml` | 작품별 식자 설정 사용 |
 | `--no-skip-front` | 표지·속표지도 번역 |
 | `--render both` | pillow·anytext·qwen 전부 그리고 비교 이미지까지 |
-| `--debug` | 상자·글자 자리를 겹쳐 그린 그림을 `debug/` 에 |
+| `--debug` | 작업 폴더(src·json·clean)를 남기고, 상자·글자 자리를 겹쳐 그린 그림을 `debug/` 에 |
 
 전체 목록은 `uv run python -m skaldi --help`.
 
 ## 결과물
 
-입력마다 전용 폴더가 생긴다. 이름은 `<입력 이름>_ko` (접미사는 `config.yaml` 의 `paths.output_suffix`).
+평소에는 결과만 남는다. 이름은 `<입력 이름>_ko` (접미사는 `config.yaml` 의 `paths.output_suffix`).
+
+```
+output/
+  book_ko.zip   ← zip 입력의 결과 (뷰어로 바로 볼 수 있다. 원본 압축의 항목 이름·순서 그대로)
+  book_ko/      ← 폴더 입력의 결과 (번역된 이미지만. --zip 이면 book_ko.zip)
+```
+
+중간 산출물은 실행 중에만 `output/.book_ko.work_xxxx/` 에 있다가 끝나면 지워진다. 실패하면 지우지 않고 두므로 `--export-only` 로 된 데까지 건질 수 있다.
+
+`--debug` 를 켜면(GUI 는 "디버그" 체크) 예전처럼 작업 폴더를 통째로 남긴다. 검수 탭, `--rerender`, `--export-only`, 내보내기 탭은 이렇게 남긴 작업 폴더가 있어야 쓸 수 있다.
 
 ```
 output/
   book_ko/
     src/      압축을 푼 원본
     json/     좌표·원문·번역·판정 결과 (여기를 고치고 --rerender)
+    layout/   말풍선·글자 분할 결과
     clean/    원문을 지운 이미지
     pillow/   ← 완성된 번역 이미지
-  book_ko.zip  ← 결과 zip (뷰어로 바로 볼 수 있다)
+    debug/    상자·글자 자리를 겹쳐 그린 그림
+  book_ko.zip  ← 결과 zip
 ```
 
-남에게 주거나 뷰어로 볼 때는 결과 이미지만 필요하므로, GUI의 **내보내기 탭**이나 `--export-only` 로 렌더 결과만 뽑아낼 수 있다. zip 입력으로 만든 작업은 원본 압축의 항목 이름과 순서를 그대로 쓴다.
+남에게 주거나 뷰어로 볼 때는 결과 이미지만 필요하므로, GUI의 **내보내기 탭**이나 `--export-only` 로 렌더 결과만 뽑아낼 수 있다.
 
 ## GUI
 
