@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import shutil
+import tempfile
 import time
 import zipfile
 from pathlib import Path
@@ -68,11 +69,16 @@ def save_image(img: Image.Image, path: Path, quality: int) -> None:
 class Pipeline:
     """무거운 모델은 처음 필요할 때 한 번만 로드한다."""
 
-    def __init__(self, cfg: Config, out_dir: Path | None = None, debug: bool = False):
+    def __init__(self, cfg: Config, out_dir: Path | None = None, debug: bool = False, keep_work: bool = True):
         self.cfg = cfg
         self.debug = debug          # True 면 <작업폴더>/debug/ 에 상자를 겹쳐 그린 그림을 남긴다
+        # False 면 중간 산출물(src·json·layout·clean·렌더 폴더)을 임시 작업 폴더에 만들고 결과만
+        # 내보낸 뒤 지운다. 평소 번역에서 출력 폴더에 결과(zip 또는 이미지)만 남기기 위함.
+        # 검수 탭·--rerender·--export-only 는 작업 폴더가 있어야 하므로 그때는 True 로 돈다.
+        self.keep_work = keep_work
         self.out = out_dir or cfg.abs(cfg.paths.output)
         self.base_out = self.out          # named_dir 의 기준. self.out 은 입력마다 바뀐다.
+        self.result_dir: Path | None = None   # 임시 작업 폴더로 돌 때 결과가 놓일 원래 자리(용어집도 여기서 찾는다)
         self._detector = None
         self._ocr = None
         self._client = None
@@ -351,7 +357,8 @@ class Pipeline:
         결과: <out>/<zip이름><접미사>.zip"""
         t0 = time.time()
         emit("stage", name="압축 풀기")
-        work = self.named_dir(archive)
+        final = self.named_dir(archive)
+        work = self._work_dir(final)
         src_dir = work / "src"
         with zipfile.ZipFile(archive) as zf:
             names = zf.namelist()
@@ -359,30 +366,81 @@ class Pipeline:
                 shutil.rmtree(src_dir, ignore_errors=True)
                 src_dir.mkdir(parents=True)
                 zf.extractall(src_dir)
-        self.out = work
+        self.out, self.result_dir = work, final
         images = [src_dir / n for n in names if Path(n).suffix.lower() in IMAGE_EXTS]
         # 표지는 압축 안 순서의 첫 이미지 (결과 zip 도 같은 순서로 만든다). 일부 파일만 골라도 표지는 그대로
         self._cover = images[0] if images else None
         if files:
             wanted = {Path(f).name for f in files}
             images = [p for p in images if p.name in wanted]
+        out_zip = final.parent / (final.name + archive.suffix)
         try:
-            self.run(src_dir, renderers, rerender=rerender, force=force, files=images, nest=False,
-                     source=archive)
-        finally:
-            self._cover = None
-
-        emit("stage", name="zip 만들기")
-        export = export_renderer or renderers[0]
-        out_zip = work.parent / (work.name + archive.suffix)
-        export_result(work, export, out_zip, as_zip=True, order=names)
+            try:
+                self.run(src_dir, renderers, rerender=rerender, force=force, files=images, nest=False,
+                         source=archive)
+            finally:
+                self._cover = None
+            emit("stage", name="zip 만들기")
+            export = export_renderer or renderers[0]
+            export_result(work, export, out_zip, as_zip=True, order=names)
+        except BaseException:
+            self._abandon_work(work, final)
+            raise
+        self._discard_work(work, final)
         console.print(f"→ {out_zip}  (총 {time.time() - t0:.1f}s, {len(images)}장)", markup=False, style="bold")
         return out_zip
+
+    def run_dir(self, input_dir: Path, renderers: list[str], rerender: bool = False, force: bool = False,
+                files: list[Path] | None = None, out_dir: Path | None = None, as_zip: bool = False,
+                export_renderer: str | None = None) -> Path:
+        """폴더 입력. 작업 폴더를 남기면 결과는 <폴더>/<렌더러>/ 에 있고(예전과 같다),
+        남기지 않으면 렌더 결과만 <폴더>/ 에 이미지로, --zip 이면 <폴더>.zip 으로 내보낸다."""
+        final = out_dir or self.named_dir(input_dir)
+        work = self._work_dir(final)
+        self.out, self.result_dir = work, final
+        try:
+            self.run(input_dir, renderers, rerender=rerender, force=force, files=files, nest=False)
+            export = export_renderer or renderers[0]
+            if as_zip:
+                result = final.parent / (final.name + ".zip")
+                export_result(work, export, result, as_zip=True)
+            elif work is not final:
+                result = final
+                export_result(work, export, result, as_zip=False)
+            else:
+                result = final
+        except BaseException:
+            self._abandon_work(work, final)
+            raise
+        self._discard_work(work, final)
+        return result
 
     def named_dir(self, source: Path) -> Path:
         """입력 이름 + 접미사로 된 전용 출력 폴더. 입력마다 결과가 섞이지 않게 한다."""
         name = source.stem if source.suffix else source.name
         return self.base_out / f"{name}{self.cfg.paths.output_suffix}"
+
+    # ---- 작업 폴더 ------------------------------------------------------
+    def _work_dir(self, final: Path) -> Path:
+        """중간 산출물을 둘 폴더. keep_work 면 결과 자리 그대로, 아니면 그 옆의 임시 폴더.
+        임시 폴더를 결과와 같은 드라이브에 두는 이유: clean/ 의 PNG 가 책 한 권에 수 GB 라
+        시스템 임시 폴더(C:)로 보내면 공간이 모자라거나 드라이브를 건너 복사하게 된다."""
+        if self.keep_work:
+            return final
+        final.parent.mkdir(parents=True, exist_ok=True)
+        return Path(tempfile.mkdtemp(prefix=f".{final.name}.work_", dir=final.parent))
+
+    def _discard_work(self, work: Path, final: Path) -> None:
+        if work is final:
+            return
+        shutil.rmtree(work, ignore_errors=True)
+        if work.exists():
+            console.print(f"[yellow]임시 작업 폴더를 지우지 못했습니다: {work}[/yellow]", markup=True)
+
+    def _abandon_work(self, work: Path, final: Path) -> None:
+        """실패하면 임시 작업 폴더를 지우지 않고 둔다 — 어디까지 됐는지 보고 --export-only 로 건질 수 있게."""
+        if work is not final:
+            console.print(f"[yellow]실패해서 중간 산출물을 남깁니다: {work}[/yellow]", markup=True)
 
     # ---- driver -------------------------------------------------------
     def run(self, input_dir: Path, renderers: list[str], rerender: bool = False, force: bool = False,
@@ -391,7 +449,9 @@ class Pipeline:
         if nest:
             self.out = self.named_dir(input_dir)
         images = files or list_images(input_dir)
-        paths = glossary_paths(self.cfg.abs(self.cfg.paths.glossary), source or input_dir, self.out)
+        # 작품 전용 용어집은 임시 작업 폴더가 아니라 결과 자리(<이름>_ko/)에서 찾는다
+        paths = glossary_paths(self.cfg.abs(self.cfg.paths.glossary), source or input_dir,
+                               self.result_dir or self.out)
         glossary = load_glossary(*paths)
         if len(paths) > 1:
             console.print("  용어집: " + ", ".join(str(p) for p in paths), markup=False, style="dim")

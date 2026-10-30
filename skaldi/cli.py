@@ -65,7 +65,8 @@ def main(argv: list[str] | None = None) -> int:
                     help="결과를 담을 상위 폴더 (기본: config 의 paths.output). "
                          "입력마다 그 안에 <입력이름><접미사> 폴더를 만든다")
     ap.add_argument("--render", default=None, help="pillow | anytext | qwen | both | 쉼표 구분 목록")
-    ap.add_argument("--rerender", action="store_true", help="모델을 돌리지 않고 JSON으로 다시 그림")
+    ap.add_argument("--rerender", action="store_true",
+                    help="모델을 돌리지 않고 JSON으로 다시 그림 (--debug 로 남겨 둔 작업 폴더가 있어야 한다)")
     ap.add_argument("--force", action="store_true", help="JSON이 있어도 다시 분석")
     ap.add_argument("--backend", choices=["ollama", "gemini"], default=None, help="번역 백엔드 덮어쓰기")
     ap.add_argument("--ocr", choices=["baberu", "llm"], default=None, help="OCR 백엔드 덮어쓰기")
@@ -78,7 +79,8 @@ def main(argv: list[str] | None = None) -> int:
                     help="표지·속표지 자동 건너뛰기를 끄고 앞장도 번역한다 "
                          "(기본값은 config 의 frontmatter.skip)")
     ap.add_argument("--debug", action="store_true",
-                    help="<작업폴더>/debug/ 에 글자 상자·말풍선 상자·글자 자리를 겹쳐 그린 그림을 남긴다")
+                    help="작업 폴더(<이름>_ko/)에 중간 산출물(src·json·clean)을 남기고 debug/ 에 글자 상자·"
+                         "말풍선 상자·글자 자리를 겹쳐 그린 그림도 남긴다. 없으면 결과(zip 또는 이미지)만 남는다")
     ap.add_argument("--export-only", action="store_true",
                     help="모델을 돌리지 않고, 이미 처리된 작업 폴더에서 결과만 내보낸다")
     args = ap.parse_args(argv)
@@ -105,7 +107,9 @@ def main(argv: list[str] | None = None) -> int:
     if args.export_only:
         return _export_only(args, cfg, renderers)
     # 입력이 여러 개여도 파이프라인(=모델)은 하나만 만들어 재사용한다.
-    pipe = Pipeline(cfg, out_dir=args.out, debug=args.debug)
+    # 평소에는 결과만 남기고 중간 산출물(src·json·clean)은 지운다. --debug 면 작업 폴더를 그대로 두고,
+    # --rerender 는 그 작업 폴더의 JSON 을 읽어야 하므로 역시 둔다.
+    pipe = Pipeline(cfg, out_dir=args.out, debug=args.debug, keep_work=args.debug or args.rerender)
     total = len(args.inputs)
     emit("plan", total=total, renderers=renderers)
     failed = 0
@@ -126,12 +130,9 @@ def main(argv: list[str] | None = None) -> int:
                 continue
             files = [target / f for f in args.files] if args.files else None
             # --out 을 직접 주면 그 경로를 그대로 쓴다 (이름을 덧붙이지 않음)
-            pipe.run(target, renderers, rerender=args.rerender, force=args.force, files=files,
-                     nest=args.out is None)
-            if args.zip:
-                out_zip = pipe.out.parent / (pipe.out.name + ".zip")
-                export_result(pipe.out, args.export or renderers[0], out_zip, as_zip=True)
-                print(f"→ {out_zip}", flush=True)
+            result = pipe.run_dir(target, renderers, rerender=args.rerender, force=args.force, files=files,
+                                  out_dir=args.out, as_zip=args.zip, export_renderer=args.export)
+            print(f"→ {result}", flush=True)
     finally:
         pipe.close()
     emit("done", ok=failed == 0)
