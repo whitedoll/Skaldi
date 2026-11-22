@@ -120,7 +120,7 @@ class PillowRenderer:
         원문은 같은 크기인데 번역문은 글 양에 따라 제각각이 된다(test02 319쪽: 긴 나레이션은 작게, 짧은
         대사는 크게). 묶음 안에서 가장 작게 들어가는 크기를 모두의 상한으로 한다. 다만 원문 크기의
         free_group_floor 배 밑으로는 끌어내리지 않는다 — 한 곳이 유난히 좁다고 전부 작아지면 안 된다."""
-        items = sorted((r for r in todo if r.writing == "vcols" and r.glyph_px and r.group is None),
+        items = sorted((r for r in todo if r.writing in ("vcols", "hcols") and r.glyph_px and r.group is None),
                        key=lambda r: r.glyph_px)
         clusters: list[list[Region]] = []
         for r in items:

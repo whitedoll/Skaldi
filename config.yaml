@@ -31,6 +31,8 @@ ocr:
                                 # 비전 모델이 지어내는 문장('おはようございます')은 매번 달라진다
   oversized_ratio: 1.4          # 말풍선 글자가 페이지 중앙값의 이 배 이상 크면 확신도와 상관없이 다시 읽는다
                                 # (큰 손글씨 신음에서 Baberu 가 문장을 높은 확신도로 지어낸다)
+  free_columns: false           # 말풍선 밖 세로 글은 확신도와 상관없이 열마다 따로 읽는다 (여러 열을 한 번에
+                                # 줄여 읽으면 뭉개진다). 열 판독이 확신도로 크게 밀리면 통째 판독을 둔다
 
 llm:
   backend: ollama               # ollama | gemini (gemini는 번역 전용)
@@ -89,6 +91,11 @@ erase:
   widen_min_font_ratio: 0.8     # 기준 크기의 이 비율 이상으로 들어가면 넓히지 않음
   lama: true                    # 그림 위 글자 인페인팅
   lama_dilate: 8                # 인페인팅 마스크 팽창(px)
+  lama_size: 0                  # LaMa 를 돌릴 페이지 긴 변(px), 0이면 원래 크기. 1024 쯤으로 줄이면 두꺼운 자리에서
+                                # 흰 얼룩·회색 줄이 덜 남는다 (메운 자리만 원래 크기로 되돌려 붙인다)
+  lama_feather: 0               # 메운 자리 경계를 이 폭(px)만큼 흐리게 섞는다 (0이면 딱 잘라 붙임)
+  free_halo: keep               # 흰 외곽선 두른 말풍선 밖 세로 글: keep(외곽선 띠는 남기고 글자만 덮음)
+                                # | lama(띠까지 지움 — free_vertical: horizontal 일 때만 쓰인다)
 
 render:
   default: pillow               # pillow | anytext | qwen | both
@@ -109,8 +116,11 @@ render:
   vertical_short_len: 8         # 세로 한 열로 쓸 짧은 글의 최대 글자 수 (한글·영숫자만 셈, ♥ ~ ! ? 제외)
   overlap_layout: auto          # 겹친 말풍선 글자 자리: auto(네모·폴리곤 중 글자가 더 크게 들어가는 쪽, 같으면 네모) | rect | poly
   group_floor: 0.85             # 한 구름의 글자 크기를 맞출 때 기준 크기의 이 배 밑으로는 내리지 않음
-  free_vertical: true           # 말풍선 밖 세로 글(나레이션·대사)은 옆으로 넓혀 가로로 쓰지 않고 원문 열 자리에
-                                # 세로로 쓴다. 넓히면 긴 세로 나레이션이 그림을 덮는다
+  free_vertical: vertical       # 말풍선 밖 긴 세로 글(나레이션·대사)을 어떻게 쓸지
+                                # vertical: 원문 열 자리에 세로로 (넓히면 긴 세로 나레이션이 그림을 덮어서)
+                                # horizontal: 원문 자리 근처를 이웃 글자까지만 조금 넓혀 가로로
+                                # off: 예전처럼 높이의 0.6 배까지 넓혀 가로로
+  free_line_chars: 7            # horizontal 에서 한 줄에 원문 글자 크기로 이만큼은 들어가게 넓히려 한다
   free_vertical_min_len: 16     # 가장 긴 열이 이 글자 수 이상일 때만. 짧은 열은 가로로 바꿔도 조금만 넓어지고
                                 # 가로쓰기가 더 크고 읽기 쉽다 (실측: test02 열 평균 24자, Sevengar 11자.
                                 # 18 이면 test02 314쪽 열이 가로로 바뀌어 인물을 덮었다)

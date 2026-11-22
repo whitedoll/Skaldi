@@ -177,6 +177,10 @@ notes:
 uv run python -m skaldi "book.zip" --config config_book.yaml
 ```
 
+파일 맨 위에 `base: config.yaml` 을 적으면 그 파일을 먼저 읽고 **바꾼 값만** 덮어쓴다. 통째로 복사하지 않아도 되고, `config.yaml` 을 고치면 같이 따라간다.
+
+**말풍선 없는 세로 글이 많은 작품**(소설식 나레이션·대사)은 `config_horizontal.yaml` 을 고른다. 기본은 긴 세로 글을 원문 열 자리에 세로로 쓰는데, 이 프리셋은 원문 자리 근처를 이웃 글자까지만 조금 넓혀 **가로로** 쓰고, 흰 외곽선 띠까지 지워서 세로 열 모양의 흰 얼룩이 남지 않게 한다.
+
 자주 만지는 값만 추리면 이렇다. 나머지는 파일 안 주석과 [내부 동작](docs/내부동작.md)에 있다.
 
 | 값 | 기본 | 뜻 |
@@ -187,6 +191,9 @@ uv run python -m skaldi "book.zip" --config config_book.yaml
 | `render.match_style` | true | 원문 글꼴 계열(고딕/명조/손글씨)을 따라간다 |
 | `render.bubble_stroke_ratio` | 0.15 | 말풍선 안 글자의 흰 외곽선 두께. 0이면 없음 |
 | `erase.widen_bubbles` | false | 좁은 말풍선을 넓혀 글자를 키운다(원본 말풍선 모양이 바뀐다) |
+| `render.free_vertical` | vertical | 말풍선 밖 긴 세로 글: `vertical`(세로로) / `horizontal`(근처를 조금 넓혀 가로로) / `off`(높이의 0.6배까지 넓혀 가로로) |
+| `erase.free_halo` | keep | 그림 위 흰 외곽선 글씨: `keep`(띠는 두고 글자만 덮음) / `lama`(띠까지 지움) |
+| `erase.lama_size` | 0 | LaMa 를 돌릴 페이지 긴 변. 1024 쯤으로 줄이면 두꺼운 자리에서 흰 얼룩·회색 줄이 덜 남는다. 0이면 원래 크기 |
 | `layout.enabled` | true | 말풍선·글자·효과음 분할 모델 사용(장당 +2.4초) |
 | `perf.batch_pages` | 4 | 이만큼씩 묶어 탐지·OCR → 번역 → 그리기 순서로 돈다. 1이면 한 장씩(느림) |
 | `frontmatter.skip` | true | 표지·속표지는 번역하지 않고 원본을 둔다 |
@@ -200,6 +207,7 @@ uv run python -m skaldi "book.zip" --config config_book.yaml
 | 글자가 일본어로 남아 있다 | 효과음·신음·읽기 실패로 **일부러 원본을 남긴 것**이다. JSON의 `notes` 에 이유가 적힌다. 번역시키려면 검수 탭에서 `category` 를 `dialogue` 로 바꾸고 `render` 를 켠다 |
 | 번역문이 말풍선을 넘친다 | JSON에 `overflow: true` 로 표시된다. 검수 탭에서 문장을 줄이는 게 가장 깔끔하다 |
 | 글자가 너무 작다 | `render.src_font_scale` 을 올리거나, `erase.widen_bubbles: true` 로 말풍선을 넓힌다 |
+| 말풍선 밖 세로 번역문이 읽기 힘들다, 지운 자리가 하얗게 티 난다 | `--config config_horizontal.yaml` (GUI 설정 파일 목록에서 선택) |
 | 이름이 매번 다르게 번역된다 | 용어집 `names` 에 적는다 |
 | 어떤 모델도 번역을 거부한다 | JSON에 `refused: true` 로 남는다. 검수 탭에서 직접 입력 |
 

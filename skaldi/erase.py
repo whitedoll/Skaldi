@@ -141,7 +141,8 @@ def _free_vertical(img: np.ndarray, r: Region, cfg: Config) -> tuple[str, int | 
     # 옆으로 넓혀져 그림을 덮었다(316쪽 오른쪽 열: 120px 열이 322px 로). 말풍선이 있으면 그 안에 갇히므로
     # 원래대로 둔다 — 글자에 딱 붙은 네모 나레이션 상자(Hayashi 39곳)는 지금처럼 가로쓰기가 깔끔하다
     on_art = r.kind == "free_text" or (r.kind == "bubble_text" and not r.bubble_box)
-    if not (cfg.render.free_vertical and on_art and r.render
+    mode = cfg.render.free_vertical
+    if not (mode != "off" and on_art and r.render
             and r.category in ("dialogue", "narration") and is_vertical_block(r.box)):
         return "auto", None, None
     x1, y1, x2, y2 = r.box
@@ -155,7 +156,8 @@ def _free_vertical(img: np.ndarray, r: Region, cfg: Config) -> tuple[str, int | 
     size = glyph_size(cols, g)
     if max(c.y2 - c.y1 for c in cols) / size < cfg.render.free_vertical_min_len:
         return "auto", None, None
-    return "vcols", size, (*dominant_colors(cols), len(cols))
+    # horizontal: 세로로 쓰지 않고 원문 자리 근처를 조금만 넓혀 가로로 쓴다(hcols). 글자 크기·색은 똑같이 열로 잰다
+    return ("hcols" if mode == "horizontal" else "vcols"), size, (*dominant_colors(cols), len(cols))
 
 
 def _is_white(c) -> bool:
@@ -179,6 +181,55 @@ def _fill_in_halo(img: np.ndarray, r: Region, halo) -> bool:
     m = cv2.dilate(m.astype(np.uint8), np.ones((3, 3), np.uint8), iterations=2) > 0
     img[y1:y2, x1:x2][m] = halo
     return True
+
+
+def _halo_color(img: np.ndarray, r: Region) -> list[int] | None:
+    """글자 채움 조각 바로 둘레(2px 띠)의 중앙값 색. 흰 외곽선을 두른 글씨면 흰색이 나온다."""
+    h, w = img.shape[:2]
+    pad = 6
+    x1, y1, x2, y2 = max(0, r.box[0] - pad), max(0, r.box[1] - pad), min(w, r.box[2] + pad), min(h, r.box[3] + pad)
+    crop = img[y1:y2, x1:x2]
+    glyph = ink_glyph_mask(crop, (r.box[0] - x1, r.box[1] - y1, r.box[2] - x1, r.box[3] - y1))
+    if glyph.sum() < 30:
+        return None
+    ring = cv2.dilate(glyph.astype(np.uint8), np.ones((5, 5), np.uint8)).astype(bool) & ~glyph
+    if not ring.any():
+        return None
+    return [int(v) for v in np.median(crop[ring], axis=0)]
+
+
+def _halo_mask(img: np.ndarray, r: Region, halo, dilate: int) -> np.ndarray | None:
+    """흰 외곽선을 두른 글씨를 외곽선 띠까지 통째로 지울 LaMa 마스크(페이지 크기, 0/255). 못 만들면 None.
+
+    _fill_in_halo 처럼 띠를 남기면 원문 세로 열 모양의 흰 얼룩이 남는다. 세로로 다시 쓸 때는 그 띠가
+    번역문 바탕이 되지만, 가로로 쓰면 글자와 상관없는 세로 얼룩이 된다. 글자 채움 조각에서 글자 크기의
+    0.45 배 안에 있는 밝은 픽셀을 외곽선으로 보고, 바깥의 안티앨리어싱·가는 테두리까지 조금 넓힌다."""
+    if not _is_white(halo):
+        return None
+    h, w = img.shape[:2]
+    bw, bh = r.box[2] - r.box[0], r.box[3] - r.box[1]
+    g = float(r.glyph_px or source_font_size(r.text_ja, bw, bh) or min(bw, bh))
+    reach = max(4.0, 0.45 * g)
+    pad = int(reach + dilate + 8)
+    x1, y1, x2, y2 = max(0, r.box[0] - pad), max(0, r.box[1] - pad), min(w, r.box[2] + pad), min(h, r.box[3] + pad)
+    crop = img[y1:y2, x1:x2]
+    glyph = ink_glyph_mask(crop, (r.box[0] - x1, r.box[1] - y1, r.box[2] - x1, r.box[3] - y1))
+    if not glyph.any():
+        return None
+    dist = cv2.distanceTransform((~glyph).astype(np.uint8), cv2.DIST_L2, 3)
+    lum = _lum(crop)
+    # 외곽선 바깥까지 밝으면 흰 외곽선이 아니라 밝은 바탕이다. 그때 '밝은 픽셀'을 다 지우면 글자 둘레 바탕이
+    # 넓게 지워져 LaMa 가 하얗게 뭉갠다(Hayashi 0043쪽 베이지 물방울 바탕)
+    outer = (dist > reach + 4) & (dist <= reach + 12)
+    if not outer.any() or float(np.median(lum[outer])) > 190:
+        return None
+    m = (glyph | ((lum > 200) & (dist <= reach))).astype(np.uint8) * 255
+    m = cv2.morphologyEx(m, cv2.MORPH_CLOSE, np.ones((5, 5), np.uint8))
+    k = max(3, dilate // 2)
+    m = cv2.dilate(m, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (2 * k + 1, 2 * k + 1)))
+    out = np.zeros((h, w), np.uint8)
+    out[y1:y2, x1:x2] = m
+    return out
 
 
 def _art_text_mask(gray: np.ndarray, box: list[int], dilate: int,
@@ -769,8 +820,8 @@ class Eraser:
                 r.writing, r.glyph_px, colors = _free_vertical(img, r, self.cfg)
                 if colors:
                     col_colors[id(r)] = colors
-            if r.writing == "vcols":
-                continue                            # 원문 열 자리에 똑바로 세워 쓴다
+            if r.writing in ("vcols", "hcols"):
+                continue                            # 원문 열 자리에 똑바로 쓴다 (세로 열은 기울기를 재지 않는다)
             # 기울기는 글줄에서 나온다. 기호를 뺀 글자가 3자 미만이면('ん♡') 글줄이라 할 수 없다
             if (r.render and r.erase != "none" and self.cfg.render.follow_angle
                     and len(re.findall(r"\w", r.text_ja)) >= 3):
@@ -802,7 +853,17 @@ class Eraser:
                 # 둘레가 글자와 밝기가 크게 다를 때만 외곽선으로 본다(같으면 그냥 배경)
                 lum = lambda c: 0.299 * c[0] + 0.587 * c[1] + 0.114 * c[2]  # noqa: E731
                 r.outline_rgb = halo if halo and abs(lum(halo) - lum(fill)) > 80 else None
-            if id(r) in col_colors and _fill_in_halo(img, r, col_colors[id(r)][1]):
+            # free_halo=lama: 그림 위 글자의 흰 외곽선 띠까지 지운다. 띠를 남기면 원문 모양의 흰 얼룩이 남는다
+            # (가로로 다시 쓰는 긴 세로 글뿐 아니라, 원래 가로쓰기로 옮기던 짧은 세로 글도 마찬가지다)
+            halo_m = None
+            if e.free_halo == "lama" and e.lama and r.writing != "vcols" and r.kind == "free_text":
+                halo = col_colors[id(r)][1] if id(r) in col_colors else _halo_color(img, r)
+                halo_m = _halo_mask(img, r, halo, e.lama_dilate)
+            if halo_m is not None:
+                lama_mask = np.maximum(lama_mask, halo_m)
+            if halo_m is not None and r.writing == "hcols":
+                pass                                # 열로 찾은 글자 + 외곽선이 전부다
+            elif id(r) in col_colors and _fill_in_halo(img, r, col_colors[id(r)][1]):
                 pass                                # 흰 외곽선은 두고 글자만 지웠다
             elif r.erase == "white":
                 erase_bubble_text(img, r, e.bubble_padding,
@@ -824,11 +885,7 @@ class Eraser:
 
         if lama_mask.any() and e.lama:
             try:
-                out = self._lama_model()(Image.fromarray(img), Image.fromarray(lama_mask))
-                out = np.array(out.convert("RGB"))
-                if out.shape != img.shape:
-                    out = cv2.resize(out, (w, h))
-                img = out
+                img = self._inpaint(img, lama_mask)
             except Exception as ex:  # noqa: BLE001
                 page.warnings.append(f"LaMa 인페인팅 실패, 흰색으로 대체: {ex}")
                 img[lama_mask > 0] = 255
@@ -870,6 +927,52 @@ class Eraser:
                 r.poly = None
         self._assign_rot_boxes(page, orig_gray, tilted)
         return Image.fromarray(img)
+
+    def _lama_run(self, img: np.ndarray, mask: np.ndarray) -> np.ndarray:
+        """LaMa 한 번. 모델은 8의 배수로 덧대어 돌리므로 결과를 원래 크기로 잘라 낸다.
+
+        예전에는 덧댄 결과를 cv2.resize 로 원래 크기에 맞췄다. 그러면 페이지 크기가 8의 배수가 아닐 때
+        지우지 않은 곳까지 페이지 전체가 몇 px 늘어나 흐려지고 어긋났다."""
+        h, w = mask.shape
+        out = np.array(self._lama_model()(Image.fromarray(img), Image.fromarray(mask)).convert("RGB"))
+        if out.shape[0] < h or out.shape[1] < w:
+            return cv2.resize(out, (w, h))
+        return out[:h, :w]
+
+    def _blend(self, dst: np.ndarray, src: np.ndarray, mask: np.ndarray) -> None:
+        """src 에서 mask 자리만 dst 로 옮긴다(제자리). lama_feather 만큼 바깥으로 흐리게 섞어 경계를 숨긴다.
+        mask 안쪽은 언제나 src 그대로다(원문 글자가 비쳐 나오지 않게)."""
+        f = self.cfg.erase.lama_feather
+        m = (mask > 0).astype(np.float32)
+        if f > 0:
+            k = 2 * f + 1
+            a = cv2.GaussianBlur(cv2.dilate(m, np.ones((k, k), np.uint8)), (0, 0), f / 2)
+            m = np.maximum(m, a)
+        m = m[..., None]
+        dst[:] = (src.astype(np.float32) * m + dst.astype(np.float32) * (1 - m) + 0.5).astype(np.uint8)
+
+    def _inpaint(self, img: np.ndarray, mask: np.ndarray) -> np.ndarray:
+        """mask(0/255) 자리를 LaMa 로 메운 이미지. 지우지 않은 픽셀은 원본 그대로 둔다.
+
+        lama_size 를 주면 페이지를 긴 변이 그만큼이 되게 줄여서 메우고, 메운 자리만 원래 크기로 되돌려 붙인다.
+        LaMa 는 메울 자리가 몇십 px 폭일 때 잘 메운다. 큰 페이지(1440x1920)를 그대로 넣으면 흰 외곽선 띠처럼 두꺼운
+        마스크에서 흰 얼룩·회색 줄이 남았다(Munashimujou 005쪽). 실험한 다섯 방식 중 '페이지 통째로 1024'만 두 쪽 모두
+        좋았다 — 지울 자리 주변만 잘라 돌리면 물방울 무늬 바탕에서 반복 무늬 단서를 잃고 하얀 줄무늬로 뭉갰다
+        (Hayashi 0043쪽), 잘라도 원래 해상도면 005쪽 얼룩이 그대로였다."""
+        e = self.cfg.erase
+        h, w = mask.shape
+        scale = e.lama_size / max(h, w) if e.lama_size > 0 else 1.0
+        if scale < 1.0:
+            sw, sh = max(8, round(w * scale)), max(8, round(h * scale))
+            # 마스크는 면적 평균 뒤 0 초과를 모두 넣는다 — 줄이면서 가는 획이 빠지지 않게(조금 두꺼워지는 쪽)
+            small_m = (cv2.resize(mask, (sw, sh), interpolation=cv2.INTER_AREA) > 0).astype(np.uint8) * 255
+            res = self._lama_run(cv2.resize(img, (sw, sh), interpolation=cv2.INTER_AREA), small_m)
+            res = cv2.resize(res, (w, h), interpolation=cv2.INTER_CUBIC)
+        else:
+            res = self._lama_run(img, mask)
+        out = img.copy()
+        self._blend(out, res, mask)
+        return out
 
     def _assign_rot_boxes(self, page: Page, gray: np.ndarray,
                           tilted: dict[int, tuple[float, float, float, float]]) -> None:
@@ -1053,7 +1156,7 @@ def assign_target_boxes(page: Page, cfg: Config, margin: int = 10) -> None:
             continue
         if r.target_box:                 # 말풍선 넓히기가 이미 정한 것은 그대로 둔다
             fixed.append(list(r.target_box))
-        elif r.writing != "auto":        # 세로로 그리는 라벨은 원문 자리 그대로 (옆으로 넓히지 않는다)
+        elif r.writing not in ("auto", "hcols"):   # 세로로 그리는 글은 원문 자리 그대로 (옆으로 넓히지 않는다)
             r.target_box = [max(0, r.box[0]), max(0, r.box[1]), min(page.width, r.box[2]), min(page.height, r.box[3])]
             fixed.append(list(r.target_box))
         elif (r.body_box or r.bubble_box) and r.kind == "bubble_text":
@@ -1065,7 +1168,12 @@ def assign_target_boxes(page: Page, cfg: Config, margin: int = 10) -> None:
     grows = {id(r) for r in expanding}
     for r in expanding:
         x1, y1, x2, y2 = r.box
-        want = max(0, int((y2 - y1) * 0.6) - (x2 - x1)) // 2
+        if r.writing == "hcols" and r.glyph_px:
+            # 긴 세로 글을 가로로: 높이 비례(0.6 배)로 넓히면 페이지 높이만 한 나레이션이 그림을 덮는다.
+            # 원문 글자 크기로 free_line_chars 자가 한 줄에 들어갈 만큼만 넓힌다
+            want = max(0, int(r.glyph_px * rc.free_line_chars) - (x2 - x1)) // 2
+        else:
+            want = max(0, int((y2 - y1) * 0.6) - (x2 - x1)) // 2
         left = right = want
         for o in page.regions:
             if o is r:
