@@ -249,9 +249,12 @@ class Pipeline:
                     r.text_ja, conf = ocr.read_conf(crop)
                     # 확신이 없고 세로로 긴 덩어리면 열마다 따로 읽어 본다. 224x224 로 줄이면 여러 열이
                     # 뭉개지지만 한 열씩이면 Baberu 가 학습한 크기다
-                    if conf < self.cfg.ocr.min_confidence and is_vertical_block(r.box):
+                    # free_columns 면 말풍선 밖 세로 글은 확신도와 상관없이 열마다 읽는다. 통째 판독은 확신도가
+                    # 높아도 열을 빠뜨리거나 뭉갠 경우가 있어서, 열 판독이 확신도로 크게 밀리지 않으면 그쪽을 쓴다
+                    forced = self.cfg.ocr.free_columns and r.kind == "free_text"
+                    if (forced or conf < self.cfg.ocr.min_confidence) and is_vertical_block(r.box):
                         by_col = self._read_columns(image, r, ocr)
-                        if by_col and by_col[1] > conf:
+                        if by_col and (by_col[1] > conf or (forced and by_col[1] >= conf - 0.05)):
                             r.text_ja, conf = by_col
                     r.ocr_conf = round(conf, 3)
                 else:

@@ -1,0 +1,13 @@
+# 말풍선 없는 세로 글(소설식 나레이션·대사)을 가로로 읽게 바꾸는 프리셋.
+# base 로 config.yaml 을 먼저 읽고 아래 값만 덮는다. 다른 설정은 config.yaml 을 고치면 함께 바뀐다.
+# GUI 의 '설정 파일' 목록에서 고르거나, CLI 에서 --config config_horizontal.yaml 로 쓴다.
+base: config.yaml
+
+erase:
+  free_halo: lama               # 흰 외곽선 띠까지 지운다 (띠를 남기면 세로 열 모양 흰 얼룩이 남는다)
+  lama_size: 1024               # 페이지를 긴 변 1024 로 줄여 메운다 (원래 크기보다 얼룩이 덜 남는다)
+  lama_feather: 2               # 메운 자리 경계를 살짝 흐린다
+
+render:
+  free_vertical: horizontal     # 긴 세로 글을 원문 자리 근처에 가로로
+  free_line_chars: 7

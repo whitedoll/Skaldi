@@ -5,7 +5,7 @@ from pathlib import Path
 from typing import Any
 
 import yaml
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 
 ROOT = Path(__file__).resolve().parent.parent
 
@@ -36,6 +36,8 @@ class OcrCfg(BaseModel):
     vision_adopt_min_chars: int = 3     # 비전 판독이 이보다 짧으면('嫌' 'ッ' 빈칸) 채택하지 않고 원본 유지
     vision_consistency: float = 0.8     # 비전 판독을 두 번 해 이만큼 맞아야 채택(지어낸 판독은 매번 다르다)
     oversized_ratio: float = 1.4        # 말풍선 글자가 페이지 중앙값의 이 배 이상 크면 확신도와 상관없이 비전 모델로 다시 읽는다
+    free_columns: bool = False          # 말풍선 밖 세로 글은 확신도와 상관없이 열마다 따로 읽는다(여러 열을 한 번에
+                                        # 224x224 로 줄여 읽으면 글자가 뭉개진다). 열 판독이 크게 못하면 통째 판독을 둔다
 
 
 class LlmCfg(BaseModel):
@@ -65,6 +67,11 @@ class EraseCfg(BaseModel):
     widen_max_lines: int = 3        # 이 줄 수 이내로 들어가도록 넓힌다
     widen_max_ratio: float = 0.6    # 원래 폭 대비 최대 확장 비율
     widen_min_font_ratio: float = 0.8  # 이 비율 이상 크기로 들어가면 넓히지 않음
+    lama_size: int = 0              # LaMa 를 돌릴 페이지 긴 변(px). 0 이면 원래 크기. 1024 쯤으로 줄여 돌리면 흰 외곽선
+                                    # 띠처럼 두꺼운 자리에서 흰 얼룩·회색 줄이 덜 남는다(메운 자리만 원래 크기로 되돌려 붙임)
+    lama_feather: int = 0           # 메운 자리와 원본의 경계를 이 폭(px)만큼 흐리게 섞는다 (0이면 딱 잘라 붙임)
+    free_halo: str = "keep"         # 흰 외곽선을 두른 말풍선 밖 세로 글: keep(외곽선 띠는 두고 글자만 흰색으로 덮음)
+                                    # | lama(외곽선 띠까지 LaMa 로 지움 — 가로로 다시 쓸 때 세로 띠가 남지 않는다)
 
 
 class RenderCfg(BaseModel):
@@ -84,8 +91,12 @@ class RenderCfg(BaseModel):
     overlap_layout: str = "auto"        # 겹친 말풍선 글자 자리: auto(네모·폴리곤 중 작은 글자가 더 큰 쪽, 같으면 네모) | rect | poly
     vertical_short_len: int = 8         # short 모드에서 세로 한 열로 쓸 수 있는 글자 수 (한글·영숫자만 셈)
     group_floor: float = 0.85           # 한 구름 묶음의 글자 크기를 맞출 때 기준 크기의 이 배 밑으로는 내리지 않음
-    free_vertical: bool = True          # 말풍선 밖 세로 글(나레이션·대사)은 원문 열 자리에 세로로 쓴다
-    free_vertical_min_len: float = 16   # 가장 긴 열이 이 글자 수 이상일 때만 세로로 쓴다(짧으면 가로쓰기가 낫다)
+    free_vertical: str = "vertical"     # 말풍선 밖 긴 세로 글(나레이션·대사)을 어떻게 쓸지:
+                                        # vertical(true, 원문 열 자리에 세로로) | horizontal(원문 자리 근처를 이웃까지만
+                                        # 조금 넓혀 가로로) | off(false, 예전처럼 높이의 0.6 배까지 넓혀 가로로)
+    free_vertical_min_len: float = 16   # 가장 긴 열이 이 글자 수 이상일 때만 위 방식을 쓴다(짧으면 늘 가로쓰기)
+    free_line_chars: int = 7            # horizontal 에서 한 줄에 원문 글자 크기로 이만큼은 들어가게 넓히려 한다
+                                        # (이웃 글자·페이지 끝까지만)
     free_group_floor: float = 0.7       # 원문 크기가 같은 세로 글끼리 크기를 맞출 때, 원문 크기의 이 배 밑으로는 안 내림
     bubble_group_floor: float = 0.8     # 원문 크기가 같은 말풍선 대사끼리 크기를 맞출 때, 기준 크기의 이 배 밑으로는 안 내림 (0이면 끔)
     overlap_vertical: str = "short"     # 좌우로 붙은 말풍선을 나눠 좁고 길어진 자리: short(한 열에 드는 짧은 웃음·외침만 세로)
@@ -105,6 +116,19 @@ class RenderCfg(BaseModel):
     label_vertical: str = "stack"       # 원문이 세로 한 열인 라벨: stack(세로쓰기) | sideways(가로 한 줄을 90° 돌림)
                                         # | off(다른 글자처럼 가로쓰기)
     supersample_below: int = 35         # 이 크기(px) 미만 글자는 크게 그려 줄여서 계단 현상을 줄임
+
+    @field_validator("free_vertical", mode="before")
+    @classmethod
+    def _free_mode(cls, v: Any) -> str:
+        """예전 설정의 true/false 도 받는다."""
+        if v is True:
+            return "vertical"
+        if v is False or v is None:
+            return "off"
+        v = str(v).strip().lower()
+        if v not in ("vertical", "horizontal", "off"):
+            raise ValueError(f"render.free_vertical 은 vertical | horizontal | off 중 하나: {v}")
+        return v
 
 
 class LayoutCfg(BaseModel):
@@ -181,9 +205,30 @@ class Config(BaseModel):
         return p if p.is_absolute() else ROOT / p
 
 
+def _merge(base: dict, over: dict) -> dict:
+    """over 의 값으로 base 를 덮는다. 둘 다 dict 인 키는 안쪽까지 섞는다."""
+    out = dict(base)
+    for k, v in over.items():
+        out[k] = _merge(out[k], v) if isinstance(v, dict) and isinstance(out.get(k), dict) else v
+    return out
+
+
+def _read_yaml(path: Path, seen: tuple[Path, ...] = ()) -> dict[str, Any]:
+    """설정 파일을 읽는다. 맨 위에 `base: config.yaml` 이 있으면 그 파일을 먼저 읽고 이 파일의 값으로 덮는다.
+    그래서 프리셋 파일에는 바꾸는 값만 적으면 된다(경로는 이 파일이 있는 폴더 기준)."""
+    path = path.resolve()
+    if path in seen:
+        raise ValueError(f"설정 파일 base 가 돌고 돈다: {path}")
+    data: dict[str, Any] = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
+    base = data.pop("base", None)
+    if base:
+        bp = Path(base)
+        bp = bp if bp.is_absolute() else path.parent / bp
+        data = _merge(_read_yaml(bp, seen + (path,)), data)
+    return data
+
+
 def load_config(path: Path | None = None) -> Config:
     path = path or ROOT / "config.yaml"
-    data: dict[str, Any] = {}
-    if path.exists():
-        data = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
+    data = _read_yaml(path) if path.exists() else {}
     return Config.model_validate(data)
