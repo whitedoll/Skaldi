@@ -189,6 +189,7 @@ uv run python -m skaldi "book.zip" --config config_book.yaml
 | 값 | 기본 | 뜻 |
 |---|---|---|
 | `render.src_font_scale` | 0.79 | 글자 크기 전체 배율. 글자가 작으면 올린다 |
+| `render.min_src_ratio` | 0.8 | 번역문을 원문 글자 크기의 이 배 밑으로는 줄이지 않는다. 자리가 좁으면 단어 중간에서도 줄을 바꾼다. 크기를 더 고르게 하려면 올린다. 0이면 끔 |
 | `render.bubble_group_floor` | 0.8 | 한 페이지 대사 글자 크기를 서로 맞추는 정도. 0이면 끔 |
 | `render.bubble_fit` | 0.7 | 1에 가까울수록 글자가 말풍선 곡선을 안 벗어나지만 작아진다 |
 | `render.match_font` | false | 그릴 때 원문 글꼴 계열(고딕/명조/손글씨)·굵기를 따라간다. 끄면 한 페이지가 모두 기본 고딕 |
@@ -214,6 +215,7 @@ uv run python -m skaldi "book.zip" --config config_book.yaml
 | 대사가 통째로 번역 안 되고 남아 있다 (JSON에 그 자리 영역이 없다) | 탐지기가 놓친 것이다. `layout.fill_missed: true` 로 켜면 분할 모델로 보탠다. 보탠 영역은 `notes` 에 '분할 모델 보충' 으로 적힌다. 효과음까지 번역되면 다시 끈다 |
 | 번역문이 말풍선을 넘친다 | JSON에 `overflow: true` 로 표시된다. 검수 탭에서 문장을 줄이는 게 가장 깔끔하다 |
 | 글자가 너무 작다 | `render.src_font_scale` 을 올리거나, `erase.widen_bubbles: true` 로 말풍선을 넓힌다 |
+| 자리마다 글자 크기가 너무 다르다 | `render.min_src_ratio` 를 0.9 쯤으로 올린다(대신 단어 중간 줄바꿈이 늘어난다) |
 | 말풍선 밖 세로 번역문이 읽기 힘들다, 지운 자리가 하얗게 티 난다 | `--free-horizontal` (GUI '말풍선 밖 세로 글 가로쓰기') |
 | 글꼴이 들쭉날쭉하다(손글씨체·굵은 글씨가 섞임) | GUI '원문 글꼴 따라가기' 를 끈다(기본은 꺼짐). CLI 는 `--no-match-font` |
 | 이름이 매번 다르게 번역된다 | 용어집 `names` 에 적는다 |
