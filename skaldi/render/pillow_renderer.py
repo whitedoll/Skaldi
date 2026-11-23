@@ -7,7 +7,7 @@ from pathlib import Path
 
 from PIL import Image, ImageDraw
 
-from ..columns import glyph_size, measure
+from ..columns import glyph_size, is_vertical_block, measure
 from ..config import Config
 from ..erase import poly_mask, region_target_box
 from ..normalize import normalize_ko
@@ -101,7 +101,7 @@ class PillowRenderer:
                 cleaned = "".join(ch for ch in r.text_ko if ch not in bad)
                 page.warnings.append(f"글꼴에 없는 글자를 빼고 그림 (id={r.id}): {bad}")
                 r.text_ko = re.sub(r"\s{2,}", " ", cleaned).strip() or r.text_ko
-        self._measure_source(todo, base)
+        self._measure_source(todo, base, original)
         caps = self._group_caps(page, base, minimum)
         free = self._free_caps(page, todo, base, minimum)
         bubble = self._bubble_caps(page, todo, original, base, minimum, caps)
@@ -195,8 +195,13 @@ class PillowRenderer:
                 caps[id(r)] = int(cap * self.pick_font(r)[1])
         return caps
 
-    def _measure_source(self, todo: list[Region], page_base: int) -> None:
+    def _measure_source(self, todo: list[Region], page_base: int, original: Image.Image | None = None) -> None:
         """영역마다 원문 글자 크기를 되짚어 r.src_font_size 에 넣는다.
+
+        세로로 긴 원문은 원본 이미지에서 글자 조각 크기로 다시 잰다. 글자 수와 상자 넓이로 어림한 값은
+        같은 크기 글자를 59~87px 로 들쭉날쭉하게 잡았고(test 011쪽: 같은 60px 대사가 87 로 잡혀 번역문이
+        80px 로 커졌다), 열 폭은 괄호(「)·후리가나가 옆으로 삐져나와 넓게 잡힌다. 그래서 열 폭으로 잰 값도
+        조각 크기(g)의 1.1 배를 넘지 않게 묶는다.
 
         글자가 너무 짧아 못 재는 영역('응!')은 같은 페이지의 중앙값을 쓴다. 혼자 페이지 기준값을
         쓰면 옆 말풍선과 크기가 따로 논다."""
@@ -205,8 +210,16 @@ class PillowRenderer:
                 r.src_font_size = None
             return
         for r in todo:
-            # 세로 열 폭으로 잰 값이 있으면 그것이 더 믿을 만하다(글자 수에 기대지 않는다)
-            r.src_font_size = r.glyph_px or source_font_size(r.text_ja, r.w(), r.h(), self.cfg.render.src_font_scale)
+            size = None
+            if original is not None and is_vertical_block(r.box):
+                cols, g = measure(original, r.box)
+                # 글자 서너 개짜리 열('はいっ……')은 작은 っ·점이 조각 크기를 끌어내려 작게 잡힌다(36px).
+                # 글자 셋 이상인 열이 있을 때만 믿는다
+                if g > 0 and any(c.n >= 3 for c in cols):
+                    size = min(glyph_size(cols, g), int(1.1 * g))
+            # 세로 열 폭으로 잰 값이 있으면 글자 수 어림보다 믿을 만하다(글자 수에 기대지 않는다)
+            r.src_font_size = size or r.glyph_px or source_font_size(r.text_ja, r.w(), r.h(),
+                                                                       self.cfg.render.src_font_scale)
         measured = sorted(r.src_font_size for r in todo if r.src_font_size)
         if not measured:
             return
@@ -279,6 +292,10 @@ class PillowRenderer:
                      and r.style in set(rc.fake_bold_styles))
         base = self._base_for(r, base)
         base, minimum = max(6, int(base * fscale)), max(6, int(minimum * fscale))
+        # 원문 글자 크기에서 너무 작아지지 않게 한다. 자리가 좁아 안 들어가면 더 줄이기 전에 단어 중간에서도
+        # 줄을 바꾼다(fit_text). 한 페이지에서 번역문이 44~80px 로 제각각이던 것(test 011쪽)을 막는다
+        if rc.min_src_ratio > 0 and rc.match_size and r.src_font_size:
+            minimum = max(minimum, min(base, int(r.src_font_size * rc.min_src_ratio * fscale)))
         if cap:                                     # 같은 묶음(겹친 말풍선)의 글자 크기를 맞춘다
             base = max(minimum, min(base, cap))
         if r.poly and r.writing == "auto" and self._draw_poly(img, r, font_path, base, minimum, ratio,
