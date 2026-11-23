@@ -149,6 +149,26 @@ class Pipeline:
         if n:
             console.print(f"  분할 모델이 효과음으로 본 {n}개는 원본을 둡니다", style="dim")
 
+    def _missed_regions(self, items: list, regions: list[Region], shape: tuple[int, int]) -> list[Region]:
+        """탐지기가 놓친 글 덩어리를 분할 모델 글자 마스크로 찾아 새 영역으로 만든다(layout.missed_text).
+        분할 모델의 말풍선이 그 자리를 덮으면 말풍선 안 글자, 아니면 그림 위 글자로 둔다."""
+        from .layout import MISSED_NOTE, bubble_for, bubble_masks, missed_text
+        boxes = missed_text(items, [r.box for r in regions], shape)
+        if not boxes:
+            return []
+        bubbles = bubble_masks(items, shape)
+        out = []
+        for b in boxes:
+            m = bubble_for(b, bubbles)
+            bb = None
+            if m is not None:
+                ys, xs = np.nonzero(m)
+                bb = [int(xs.min()), int(ys.min()), int(xs.max()) + 1, int(ys.max()) + 1]
+            out.append(Region(id=len(regions) + len(out), kind="bubble_text" if bb else "free_text",
+                              box=b, bubble_box=bb, notes=MISSED_NOTE))
+        console.print(f"  탐지기가 놓친 글 {len(out)}곳을 분할 모델로 보탭니다", style="dim")
+        return out
+
     def renderer(self, name: str):
         if name not in self._renderers:
             self._renderers[name] = make_renderer(name, self.cfg)
@@ -219,6 +239,12 @@ class Pipeline:
                    box=d.box, bubble_box=bubble, score=round(d.score, 3))
             for i, (d, bubble) in enumerate(attach_bubbles(dets))
         ]
+        # 분할은 탐지 직후에 한다(놓친 글 보충과 효과음 판정이 쓴다). 결과는 layout/ 에 남겨 그릴 때 다시 쓴다
+        layout_items = self.layout_items(src, image, force=True)
+        if layout_items is not None:
+            page.models["layout"] = self.cfg.layout.repo
+            if self.cfg.layout.fill_missed:
+                regions += self._missed_regions(layout_items, regions, (image.height, image.width))
         # 색이 다른 세로 열 묶음(나레이션 + 분홍 대사)이 한 상자로 잡혔으면 나눈다
         # 열마다 따로 잡힌 말풍선 밖 세로 글은 먼저 한 영역으로 합친다 (색이 다른 열은 바로 다음에 다시 나눈다)
         regions = split_by_color(image, merge_free_columns(regions))
@@ -234,10 +260,6 @@ class Pipeline:
             page.regions.append(r)
         page.regions.sort(key=lambda r: r.id)
         page.models["detector"] = self.cfg.detector.repo
-        # 분할은 탐지 직후에 한다(효과음 판정이 분류 단계에서 쓴다). 결과는 layout/ 에 남겨 그릴 때 다시 쓴다
-        layout_items = self.layout_items(src, image, force=True)
-        if layout_items is not None:
-            page.models["layout"] = self.cfg.layout.repo
         t1 = time.time()
 
         emit("stage", name="OCR")

@@ -339,8 +339,18 @@ def idle_html(msg: str = "실행을 누르면 여기에 진행 상황이 표시�
 
 
 # ---------------------------------------------------------------- 실행 탭
+def config_toggles(config_name: str) -> tuple[bool, bool]:
+    """설정 파일의 (세로 글 가로쓰기, 원문 글꼴 따라가기). 체크박스 처음 값으로 쓴다."""
+    try:
+        c = load_config(ROOT / (config_name or "config.yaml"))
+    except Exception:  # noqa: BLE001  (깨진 설정 파일이라도 화면은 뜨게)
+        return False, True
+    return c.render.free_vertical == "horizontal", c.render.match_style and c.render.match_weight
+
+
 def run_pipeline(paths_text: str, out_root: str, config_name: str, renderer: str, force: bool, rerender: bool,
-                 debug: bool = False, as_zip: bool = False, skip_front: bool = True):
+                 debug: bool = False, as_zip: bool = False, skip_front: bool = True,
+                 free_horizontal: bool = False, match_font: bool = True):
     """skaldi CLI 를 자식 프로세스로 실행하고 로그·진행도를 실시간으로 흘려보낸다.
 
     입력이 여러 개여도 프로세스는 하나만 띄운다 (모델을 한 번만 로드하기 위해)."""
@@ -370,12 +380,16 @@ def run_pipeline(paths_text: str, out_root: str, config_name: str, renderer: str
         cmd.append("--zip")             # 폴더 입력도 zip 으로 (zip/cbz 입력은 원래부터 zip 으로 나온다)
     if not skip_front:
         cmd.append("--no-skip-front")
+    # 체크박스는 설정 파일 값으로 채워 두었다가 사용자가 바꾼 상태를 그대로 넘긴다(설정 파일보다 우선)
+    toggles = ["--free-horizontal" if free_horizontal else "--no-free-horizontal",
+               "--match-font" if match_font else "--no-match-font"]
+    cmd += toggles
     log = ("$ skaldi " + " ".join(f'"{t}"' for t in targets)
            + f" --render {renderer}"
            + (f" --config {config_name}" if config_name != "config.yaml" else "")
            + (f' --out-root "{out_root}"' if out_root else "")
            + (" --debug" if debug else "") + (" --zip" if as_zip else "")
-           + ("" if skip_front else " --no-skip-front") + "\n")
+           + ("" if skip_front else " --no-skip-front") + " " + " ".join(toggles) + "\n")
     st: dict = {"t0": time.time(), "jobs_total": len(targets), "job_index": 0,
                 "job_name": Path(targets[0]).name, "stage": "모델 로드 중..."}
     yield progress_html(st), log
@@ -576,6 +590,14 @@ def build() -> gr.Blocks:
                                      info="zip/cbz 입력은 원래부터 zip 으로 나온다. 폴더 입력도 zip 으로 만든다")
                 front_cb = gr.Checkbox(label="표지·속표지 건너뛰기", value=True,
                                        info="앞장은 번역하지 않고 원본을 그대로 둔다. 끄면 앞장도 번역한다")
+            _fh, _mf = config_toggles("config.yaml")
+            with gr.Row():
+                horiz_cb = gr.Checkbox(label="말풍선 밖 세로 글 가로쓰기", value=_fh,
+                                       info="긴 세로 나레이션·대사를 원문 자리 근처에 가로로 쓰고 흰 외곽선 띠까지 지운다. "
+                                            "끄면 원문처럼 세로로 쓴다. 설정 파일을 고르면 그 파일의 값으로 바뀐다")
+                font_cb = gr.Checkbox(label="원문 글꼴 따라가기", value=_mf,
+                                      info="원문이 손글씨·명조·굵은 글씨면 맞는 글꼴로 그린다. "
+                                           "끄면 모두 기본 고딕 한 가지(보통 굵기)로 통일한다")
             run_btn = gr.Button("실행", variant="primary")
             prog = gr.HTML(idle_html(), label="진행도")
             log = gr.Textbox(label="로그", lines=20, max_lines=40)
@@ -586,8 +608,10 @@ def build() -> gr.Blocks:
             clear_btn.click(lambda: "", None, path, queue=False)
             up.upload(accept_upload, [up, path], path)
             out_btn.click(lambda cur: pick_out(cur), out_box, out_box, queue=False)
+            cfg_dd.change(lambda name: config_toggles(name), cfg_dd, [horiz_cb, font_cb], queue=False)
             run_btn.click(run_pipeline,
-                          [path, out_box, cfg_dd, renderer, force, rerender, debug_cb, zip_cb, front_cb],
+                          [path, out_box, cfg_dd, renderer, force, rerender, debug_cb, zip_cb, front_cb,
+                           horiz_cb, font_cb],
                           [prog, log])
 
         with gr.Tab("내보내기"):

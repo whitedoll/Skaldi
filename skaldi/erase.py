@@ -198,7 +198,7 @@ def _halo_color(img: np.ndarray, r: Region) -> list[int] | None:
     return [int(v) for v in np.median(crop[ring], axis=0)]
 
 
-def _halo_mask(img: np.ndarray, r: Region, halo, dilate: int) -> np.ndarray | None:
+def _halo_mask(img: np.ndarray, r: Region, halo, dilate: int, check_bg: bool = True) -> np.ndarray | None:
     """흰 외곽선을 두른 글씨를 외곽선 띠까지 통째로 지울 LaMa 마스크(페이지 크기, 0/255). 못 만들면 None.
 
     _fill_in_halo 처럼 띠를 남기면 원문 세로 열 모양의 흰 얼룩이 남는다. 세로로 다시 쓸 때는 그 띠가
@@ -220,8 +220,10 @@ def _halo_mask(img: np.ndarray, r: Region, halo, dilate: int) -> np.ndarray | No
     lum = _lum(crop)
     # 외곽선 바깥까지 밝으면 흰 외곽선이 아니라 밝은 바탕이다. 그때 '밝은 픽셀'을 다 지우면 글자 둘레 바탕이
     # 넓게 지워져 LaMa 가 하얗게 뭉갠다(Hayashi 0043쪽 베이지 물방울 바탕)
+    # 가로로 다시 쓰는 긴 세로 글(check_bg=False)은 예외다. 띠를 남기면(_fill_in_halo) 화이트보드 같은 밝은 바탕
+    # 위에 세로 열 모양 흰 얼룩이 그대로 남는다(test 011·012쪽)
     outer = (dist > reach + 4) & (dist <= reach + 12)
-    if not outer.any() or float(np.median(lum[outer])) > 190:
+    if check_bg and (not outer.any() or float(np.median(lum[outer])) > 190):
         return None
     m = (glyph | ((lum > 200) & (dist <= reach))).astype(np.uint8) * 255
     m = cv2.morphologyEx(m, cv2.MORPH_CLOSE, np.ones((5, 5), np.uint8))
@@ -858,7 +860,7 @@ class Eraser:
             halo_m = None
             if e.free_halo == "lama" and e.lama and r.writing != "vcols" and r.kind == "free_text":
                 halo = col_colors[id(r)][1] if id(r) in col_colors else _halo_color(img, r)
-                halo_m = _halo_mask(img, r, halo, e.lama_dilate)
+                halo_m = _halo_mask(img, r, halo, e.lama_dilate, check_bg=r.writing != "hcols")
             if halo_m is not None:
                 lama_mask = np.maximum(lama_mask, halo_m)
             if halo_m is not None and r.writing == "hcols":
