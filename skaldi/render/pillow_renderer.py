@@ -51,8 +51,9 @@ class PillowRenderer:
         """영역의 글꼴 계열·굵기에 맞는 폰트 경로와 크기 보정 배율."""
         rc = self.cfg.render
         # 계열 판정(match_style)은 꺼도 굵기는 픽셀에서 잰 값이라 믿을 만하므로 항상 반영한다.
-        key = r.style if (rc.match_style and r.style in ("gothic", "mincho", "hand")) else "gothic"
-        if r.weight == "bold" and rc.match_weight:
+        follow = rc.match_font and rc.match_style
+        key = r.style if (follow and r.style in ("gothic", "mincho", "hand")) else "gothic"
+        if r.weight == "bold" and rc.match_font and rc.match_weight:
             key_b = key + "_bold"
             path = rc.fonts.get(key_b) or rc.fonts.get(key)
             scale = rc.font_scale.get(key_b, rc.font_scale.get(key, 1.0))
@@ -274,7 +275,7 @@ class PillowRenderer:
         on_art = r.kind == "free_text" or r.text_color == "outline"
         ratio = rc.stroke_ratio if on_art else rc.bubble_stroke_ratio
         font_path, fscale = self.pick_font(r)
-        fake_bold = (rc.match_weight and rc.match_style and r.weight == "bold"
+        fake_bold = (rc.match_font and rc.match_weight and rc.match_style and r.weight == "bold"
                      and r.style in set(rc.fake_bold_styles))
         base = self._base_for(r, base)
         base, minimum = max(6, int(base * fscale)), max(6, int(minimum * fscale))

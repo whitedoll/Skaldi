@@ -105,6 +105,9 @@ class RenderCfg(BaseModel):
     src_font_scale: float = 0.79        # 원문 글자 크기 추정 계수. 올리면 전체적으로 크게 그린다
     match_style: bool = True            # 원문 글꼴 계열(고딕/명조/손글씨)을 따라감. 끄면 모두 기본 고딕
     match_weight: bool = True           # 원문 굵기(굵은 글씨)를 따라감. 끄면 모두 보통 굵기
+    # 그릴 때 위 두 판정(계열·굵기)을 글꼴에 반영할지. 끄면 한 페이지가 모두 기본 고딕 한 가지가 된다.
+    # 판정 자체는 손글씨 효과음 가려내기에도 쓰이므로 이 스위치는 그리기에만 영향을 준다
+    match_font: bool = False
     match_color: bool = True            # 원문 획·외곽선 색을 따라감
     fonts: dict[str, str] = Field(default_factory=dict)        # {gothic, gothic_bold, mincho, mincho_bold, hand, hand_bold}
     font_scale: dict[str, float] = Field(default_factory=dict) # 폰트별 크기 보정 (손글씨체는 작게 보여서 키움)
@@ -217,9 +220,9 @@ class Config(BaseModel):
             self.render.free_vertical = "vertical"
 
     def set_match_font(self, on: bool) -> None:
-        """원문 글꼴 따라가기(계열·굵기)를 한 번에 켜고 끈다. 끄면 한 페이지가 모두 같은 글꼴이 된다."""
-        self.render.match_style = on
-        self.render.match_weight = on
+        """원문 글꼴 따라가기(계열·굵기)를 켜고 끈다. 끄면 한 페이지가 모두 같은 글꼴이 된다.
+        판정(match_style)은 효과음 가려내기에도 쓰여 건드리지 않고 그리기 스위치만 바꾼다."""
+        self.render.match_font = on
 
     def abs(self, p: Path) -> Path:
         """상대 경로를 프로젝트 루트 기준 절대 경로로."""

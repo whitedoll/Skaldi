@@ -66,6 +66,33 @@ def save_image(img: Image.Image, path: Path, quality: int) -> None:
         img.save(path)
 
 
+def _grow_to_columns(image: Image.Image, b: list[int], others: list[list[int]], g: float) -> list[int]:
+    """보충 상자를 바로 옆 글자 열까지 넓힌다. 분할 모델 마스크는 연한 색 열을 덜 덮어, 덩어리 첫 열이
+    상자 밖에 남았다(test 012쪽 「ひゃうぅ…」 갈색 열). 좌우로 글자 1.5개 폭까지, 다른 영역 상자는 넘지 않게
+    보고, 그 안에서 찾은 세로 열을 덮도록 넓힌다. 위아래는 그대로 둔다."""
+    from .columns import measure
+    if g <= 0:
+        return b
+    reach = int(1.5 * g)
+    lo, hi = max(0, b[0] - reach), min(image.width, b[2] + reach)
+    for o in others:
+        if min(o[3], b[3]) - max(o[1], b[1]) <= 0:
+            continue                                  # 세로로 안 겹치는 상자는 상관없다
+        if o[2] <= b[0]:
+            lo = max(lo, o[2])
+        elif o[0] >= b[2]:
+            hi = min(hi, o[0])
+    if lo >= b[0] and hi <= b[2]:
+        return b
+    cols, _ = measure(image, [lo, b[1], hi, b[3]])
+    pad = int(0.3 * g)
+    x1, x2 = b[0], b[2]
+    for c in cols:
+        if c.n >= 2:                                  # 글자 두 개 이상 든 열만
+            x1, x2 = min(x1, lo + c.x1 - pad), max(x2, lo + c.x2 + pad)
+    return [max(lo, x1), b[1], min(hi, x2), b[3]]
+
+
 class Pipeline:
     """무거운 모델은 처음 필요할 때 한 번만 로드한다."""
 
@@ -149,16 +176,19 @@ class Pipeline:
         if n:
             console.print(f"  분할 모델이 효과음으로 본 {n}개는 원본을 둡니다", style="dim")
 
-    def _missed_regions(self, items: list, regions: list[Region], shape: tuple[int, int]) -> list[Region]:
+    def _missed_regions(self, items: list, regions: list[Region], image: Image.Image) -> list[Region]:
         """탐지기가 놓친 글 덩어리를 분할 모델 글자 마스크로 찾아 새 영역으로 만든다(layout.missed_text).
         분할 모델의 말풍선이 그 자리를 덮으면 말풍선 안 글자, 아니면 그림 위 글자로 둔다."""
-        from .layout import MISSED_NOTE, bubble_for, bubble_masks, missed_text
+        from .layout import MISSED_NOTE, bubble_for, bubble_masks, glyph_px, missed_text
+        shape = (image.height, image.width)
         boxes = missed_text(items, [r.box for r in regions], shape)
         if not boxes:
             return []
+        g = glyph_px([it for it in items if it["cls"] == "text"]) or 0
         bubbles = bubble_masks(items, shape)
         out = []
         for b in boxes:
+            b = _grow_to_columns(image, b, [r.box for r in regions], g)
             m = bubble_for(b, bubbles)
             bb = None
             if m is not None:
@@ -243,11 +273,13 @@ class Pipeline:
         layout_items = self.layout_items(src, image, force=True)
         if layout_items is not None:
             page.models["layout"] = self.cfg.layout.repo
-            if self.cfg.layout.fill_missed:
-                regions += self._missed_regions(layout_items, regions, (image.height, image.width))
         # 색이 다른 세로 열 묶음(나레이션 + 분홍 대사)이 한 상자로 잡혔으면 나눈다
         # 열마다 따로 잡힌 말풍선 밖 세로 글은 먼저 한 영역으로 합친다 (색이 다른 열은 바로 다음에 다시 나눈다)
         regions = split_by_color(image, merge_free_columns(regions))
+        # 놓친 글 보충은 색 나누기 뒤에 본다. 색 나누기는 열이 적은 색 묶음을 버리는데, 그 열이 상자에서 빠진 채
+        # 남았다(test 011쪽 「はいっ……」 — 탐지 상자 안에 있었지만 나눈 뒤 어느 영역에도 안 들었다)
+        if layout_items is not None and self.cfg.layout.fill_missed:
+            regions += self._missed_regions(layout_items, regions, image)
         for i, r in enumerate(regions):
             r.id = i
         # 번호를 휴리스틱 읽기 순서로 다시 매긴다. 비전 모델이 번호를 그대로 돌려줘도
