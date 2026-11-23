@@ -103,7 +103,8 @@ class RenderCfg(BaseModel):
                                         # | all(여러 열 세로쓰기도 더 크게 들어가면) | off(항상 가로)
     match_size: bool = True             # 원문 글자 크기를 재서 기준 크기로 쓴다. 끄면 페이지 높이 비례
     src_font_scale: float = 0.79        # 원문 글자 크기 추정 계수. 올리면 전체적으로 크게 그린다
-    match_style: bool = True            # 글꼴 계열 판정 (굵기는 이 값과 무관하게 항상 적용)
+    match_style: bool = True            # 원문 글꼴 계열(고딕/명조/손글씨)을 따라감. 끄면 모두 기본 고딕
+    match_weight: bool = True           # 원문 굵기(굵은 글씨)를 따라감. 끄면 모두 보통 굵기
     match_color: bool = True            # 원문 획·외곽선 색을 따라감
     fonts: dict[str, str] = Field(default_factory=dict)        # {gothic, gothic_bold, mincho, mincho_bold, hand, hand_bold}
     font_scale: dict[str, float] = Field(default_factory=dict) # 폰트별 크기 보정 (손글씨체는 작게 보여서 키움)
@@ -137,6 +138,7 @@ class LayoutCfg(BaseModel):
     sfx: bool = True                    # 효과음으로 분할된 글자는 번역해 그리지 않고 원본을 둔다
     body: bool = False                  # 말풍선 본체를 모델 윤곽으로도 재어 넓은 쪽을 쓴다(효과는 거의 중립)
     erase: bool = True                  # 지울 픽셀을 모델 글자 근처로 줄인다(비치는 그림 선·손을 안 지운다)
+    fill_missed: bool = False           # 탐지기가 놓친 글 덩어리를 모델 글자 마스크로 찾아 영역으로 보탠다(손글씨 효과음도 잡혀 기본은 끈다)
     repo: str = "mayocream/koharu-layout-rfdetr-seg-2xl-1152"
     bubble_threshold: float = 0.5       # 모델 카드 권장값
     text_threshold: float = 0.25
@@ -198,6 +200,26 @@ class Config(BaseModel):
     perf: PerfCfg = PerfCfg()
     anytext: AnyTextCfg = AnyTextCfg()
     qwen: QwenCfg = QwenCfg()
+
+    def set_free_horizontal(self, on: bool) -> None:
+        """말풍선 밖 긴 세로 글 가로쓰기를 켜고 끈다(GUI 체크박스·CLI --free-horizontal).
+
+        켜면 함께 검증한 지우기 설정까지 맞춘다 — 가로로 쓰면서 흰 외곽선 띠를 남기면 세로 열 모양 얼룩이
+        남고(free_halo=lama), 원래 해상도로 메우면 두꺼운 띠 자리에 흰 얼룩·회색 줄이 남는다(lama_size 1024).
+        설정 파일에 이미 다른 값을 적어 두었으면 그 값을 따른다. 끄면 쓰기 방식만 세로로 되돌린다."""
+        if on:
+            self.render.free_vertical = "horizontal"
+            if self.erase.free_halo == "keep":
+                self.erase.free_halo = "lama"
+            if self.erase.lama_size <= 0:
+                self.erase.lama_size = 1024
+        elif self.render.free_vertical == "horizontal":
+            self.render.free_vertical = "vertical"
+
+    def set_match_font(self, on: bool) -> None:
+        """원문 글꼴 따라가기(계열·굵기)를 한 번에 켜고 끈다. 끄면 한 페이지가 모두 같은 글꼴이 된다."""
+        self.render.match_style = on
+        self.render.match_weight = on
 
     def abs(self, p: Path) -> Path:
         """상대 경로를 프로젝트 루트 기준 절대 경로로."""

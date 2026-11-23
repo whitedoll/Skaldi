@@ -163,6 +163,98 @@ def mark_sfx(page, items: list[dict] | None, shape: tuple[int, int], min_cover: 
 
 
 
+MISSED_NOTE = "분할 모델 보충"
+
+
+def glyph_px(items: list[dict] | None) -> float | None:
+    """글자 마스크 조각의 짧은 변을 면적 가중으로 모은 중앙값 = 글자 크기 어림(px). 조각은 대개 세로 열 한 토막이라
+    짧은 변이 열 폭이다. 그냥 중앙값은 점·문장부호 같은 작은 조각에 끌려 절반쯤으로 나왔다(test 011쪽 28px, 실제 55px)."""
+    sizes = []
+    for it in items or []:
+        if it["cls"] != "text":
+            continue
+        for p in it["polys"]:
+            a = np.asarray(p)
+            sw, sh = int(np.ptp(a[:, 0])), int(np.ptp(a[:, 1]))
+            if min(sw, sh) >= 4:
+                sizes.append((min(sw, sh), sw * sh))
+    if not sizes:
+        return None
+    sizes.sort()
+    acc = np.cumsum([a for _, a in sizes])
+    return float(sizes[int(np.searchsorted(acc, acc[-1] / 2))][0])
+
+
+def _weighted_short_side(mask: np.ndarray) -> float | None:
+    """마스크 조각들의 짧은 변을 면적 가중으로 모은 중앙값."""
+    n, _, st, _ = cv2.connectedComponentsWithStats(mask.astype(np.uint8), connectivity=8)
+    sizes = sorted((min(int(st[i, 2]), int(st[i, 3])), int(st[i, 4])) for i in range(1, n)
+                   if min(st[i, 2], st[i, 3]) >= 4)
+    if not sizes:
+        return None
+    acc = np.cumsum([a for _, a in sizes])
+    return float(sizes[int(np.searchsorted(acc, acc[-1] / 2))][0])
+
+
+def missed_text(items: list[dict] | None, boxes: list[list[int]], shape: tuple[int, int]) -> list[list[int]]:
+    """탐지기가 놓친 글 덩어리의 상자들. 분할 모델이 글자로 본 픽셀 중 탐지 상자에 안 덮인 곳을 덩어리로 묶는다.
+
+    탐지기(ogkalu)는 말풍선 없는 세로 대사 덩어리를 통째로 놓치기도 하고(test 009쪽 「ええ。ちゃんと…」,
+    012쪽 「ひゃうぅっ♪…」), 상자가 옆 열 하나를 덜 덮기도 한다(011쪽 「はいっ……」). 분할 모델은 두 경우 모두
+    그 자리를 글자로 잡았다. 덩어리 단위로 보므로 둘 다 걸린다.
+
+    거르는 기준(g = 글자 크기 어림): 탐지 상자를 0.3g 넓혀 덮인 것으로 치고(상자 가장자리에 걸친 획 조각은 버림),
+    남은 글자 픽셀을 0.8g 로 닫아 덩어리로 이은 뒤, 글자 픽셀이 g² 이상(글자 두세 개)이고 긴 변 2g·짧은 변 0.5g
+    이상인 것만.
+
+    한계: 분할 모델이 손글씨 효과음을 onomatopoeia 가 아닌 text 로 내놓는 일이 잦아 그것도 걸린다(다른 작품
+    표본 1835장에서 1042곳, 대부분 효과음). 탐지기를 낮은 기준(0.02)으로 돌린 점수로도 진짜 대사(0~0.25)와
+    효과음(0.02~0.3)이 갈리지 않았다. 그래서 layout.fill_missed 는 기본으로 끈다."""
+    if not items:
+        return []
+    texts = [it for it in items if it["cls"] == "text"]
+    g = glyph_px(texts)
+    if not texts or not g:
+        return []
+    H, W = shape
+    pad = max(2, int(0.3 * g))
+    covered = np.zeros(shape, bool)
+    for b in boxes:
+        covered[max(0, b[1] - pad):min(H, b[3] + pad), max(0, b[0] - pad):min(W, b[2] + pad)] = True
+    k = max(3, int(0.8 * g)) | 1
+    out: list[list[int]] = []
+    # 큰 것부터: 분할 모델은 같은 글을 열 하나·여러 열 묶음으로 겹쳐 내놓는다. 큰 묶음을 먼저 받으면 나머지는 덮인다
+    for it in sorted(texts, key=lambda it: -(it["box"][2] - it["box"][0]) * (it["box"][3] - it["box"][1])):
+        left = (rasterize(it, shape) > 0) & ~covered
+        if left.sum() < g * g:
+            continue
+        closed = cv2.morphologyEx(left.astype(np.uint8), cv2.MORPH_CLOSE, np.ones((k, k), np.uint8))
+        n, lab, st, _ = cv2.connectedComponentsWithStats(closed, connectivity=8)
+        for i in range(1, n):
+            x, y, bw, bh = (int(v) for v in st[i, :4])
+            part = left & (lab == i)
+            ink = int(part.sum())
+            if ink < g * g or max(bw, bh) < 2 * g or min(bw, bh) < 0.5 * g:
+                continue
+            box = [max(0, x - pad), max(0, y - pad), min(W, x + bw + pad), min(H, y + bh + pad)]
+            out.append(box)
+            covered[box[1]:box[3], box[0]:box[2]] = True
+    # 한 덩어리가 분할 항목 경계에서 위아래로 갈려 겹친 상자 둘이 되기도 한다(012쪽). 겹치면 하나로 합친다
+    merged = True
+    while merged:
+        merged = False
+        for i, a in enumerate(out):
+            for b in out[i + 1:]:
+                if a[0] < b[2] and b[0] < a[2] and a[1] < b[3] and b[1] < a[3]:
+                    a[:] = [min(a[0], b[0]), min(a[1], b[1]), max(a[2], b[2]), max(a[3], b[3])]
+                    out.remove(b)
+                    merged = True
+                    break
+            if merged:
+                break
+    return out
+
+
 def text_mask(items: list[dict] | None, shape: tuple[int, int]) -> np.ndarray | None:
     """글자·효과음 마스크를 합친 페이지 크기 마스크(0/255). 없으면 None."""
     if not items:

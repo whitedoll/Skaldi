@@ -100,6 +100,8 @@ uv run python -m skaldi a.zip b.zip      # 여러 개를 한 번에 (모델은 �
 | `--export-only --zip` | 이미 처리된 작업에서 결과 이미지만 다시 뽑기 |
 | `--config config_book.yaml` | 작품별 식자 설정 사용 |
 | `--no-skip-front` | 표지·속표지도 번역 |
+| `--free-horizontal` | 말풍선 밖 긴 세로 글을 가로로 쓰고 흰 외곽선 띠까지 지운다 (`--no-free-horizontal` 이면 세로로) |
+| `--no-match-font` | 원문 글꼴(손글씨·명조·굵기)을 따라가지 않고 기본 고딕 한 가지로 통일 (`--match-font` 는 따라감) |
 | `--render both` | pillow·anytext·qwen 전부 그리고 비교 이미지까지 |
 | `--debug` | 작업 폴더(src·json·clean)를 남기고, 상자·글자 자리를 겹쳐 그린 그림을 `debug/` 에 |
 
@@ -143,6 +145,7 @@ uv run python gui.py          # --port 7870 으로 포트 지정 가능
 - **검수 탭** — 페이지를 고르면 원본과 결과를 나란히 보여 준다. 표에서 `text_ko`(번역문), `category`(대사/나레이션/라벨/효과음/신음), `render`(그릴지), `style`·`weight`(글꼴 계열·굵기)를 고치고 **저장 후 다시 그리기**를 누르면 그 페이지만 다시 그린다.
 - **내보내기 탭** — 이미 처리한 작업에서 결과 이미지만 zip이나 폴더로 뽑는다.
 - **설정 파일** — 루트의 `config*.yaml` 중에서 고른다. 작품마다 식자 설정을 달리할 때 쓴다(파일을 새로 만들었다면 GUI를 다시 띄워야 목록에 나온다).
+- **말풍선 밖 세로 글 가로쓰기 / 원문 글꼴 따라가기** — 체크박스. 고른 설정 파일의 값으로 채워지고(기본 `config.yaml` 은 가로쓰기 꺼짐, 글꼴 따라가기 켜짐), 바꾼 상태가 설정 파일보다 우선한다.
 
 ## 작품별 설정
 
@@ -189,12 +192,14 @@ uv run python -m skaldi "book.zip" --config config_book.yaml
 | `render.bubble_group_floor` | 0.8 | 한 페이지 대사 글자 크기를 서로 맞추는 정도. 0이면 끔 |
 | `render.bubble_fit` | 0.7 | 1에 가까울수록 글자가 말풍선 곡선을 안 벗어나지만 작아진다 |
 | `render.match_style` | true | 원문 글꼴 계열(고딕/명조/손글씨)을 따라간다 |
+| `render.match_weight` | true | 원문 굵기를 따라간다. 위와 함께 끄면 한 페이지가 모두 같은 글꼴이 된다 |
 | `render.bubble_stroke_ratio` | 0.15 | 말풍선 안 글자의 흰 외곽선 두께. 0이면 없음 |
 | `erase.widen_bubbles` | false | 좁은 말풍선을 넓혀 글자를 키운다(원본 말풍선 모양이 바뀐다) |
 | `render.free_vertical` | vertical | 말풍선 밖 긴 세로 글: `vertical`(세로로) / `horizontal`(근처를 조금 넓혀 가로로) / `off`(높이의 0.6배까지 넓혀 가로로) |
 | `erase.free_halo` | keep | 그림 위 흰 외곽선 글씨: `keep`(띠는 두고 글자만 덮음) / `lama`(띠까지 지움) |
 | `erase.lama_size` | 0 | LaMa 를 돌릴 페이지 긴 변. 1024 쯤으로 줄이면 두꺼운 자리에서 흰 얼룩·회색 줄이 덜 남는다. 0이면 원래 크기 |
 | `layout.enabled` | true | 말풍선·글자·효과음 분할 모델 사용(장당 +2.4초) |
+| `layout.fill_missed` | false | 탐지기가 통째로 놓친 대사(말풍선 밖 세로 글 등)를 분할 모델로 찾아 보탠다. 손글씨 효과음도 대사로 잡혀 번역될 수 있어 기본은 끈다 |
 | `perf.batch_pages` | 4 | 이만큼씩 묶어 탐지·OCR → 번역 → 그리기 순서로 돈다. 1이면 한 장씩(느림) |
 | `frontmatter.skip` | true | 표지·속표지는 번역하지 않고 원본을 둔다 |
 
@@ -205,9 +210,11 @@ uv run python -m skaldi "book.zip" --config config_book.yaml
 | 번역이 시작되지 않는다 | Ollama가 실행 중인지, 모델을 받았는지 → `uv run python scripts/setup_check.py` |
 | 너무 느리다 | GPU를 못 잡은 경우가 많다. 위 점검에서 GPU 이름이 보이는지 확인 |
 | 글자가 일본어로 남아 있다 | 효과음·신음·읽기 실패로 **일부러 원본을 남긴 것**이다. JSON의 `notes` 에 이유가 적힌다. 번역시키려면 검수 탭에서 `category` 를 `dialogue` 로 바꾸고 `render` 를 켠다 |
+| 대사가 통째로 번역 안 되고 남아 있다 (JSON에 그 자리 영역이 없다) | 탐지기가 놓친 것이다. `layout.fill_missed: true` 로 켜면 분할 모델로 보탠다. 보탠 영역은 `notes` 에 '분할 모델 보충' 으로 적힌다. 효과음까지 번역되면 다시 끈다 |
 | 번역문이 말풍선을 넘친다 | JSON에 `overflow: true` 로 표시된다. 검수 탭에서 문장을 줄이는 게 가장 깔끔하다 |
 | 글자가 너무 작다 | `render.src_font_scale` 을 올리거나, `erase.widen_bubbles: true` 로 말풍선을 넓힌다 |
-| 말풍선 밖 세로 번역문이 읽기 힘들다, 지운 자리가 하얗게 티 난다 | `--config config_horizontal.yaml` (GUI 설정 파일 목록에서 선택) |
+| 말풍선 밖 세로 번역문이 읽기 힘들다, 지운 자리가 하얗게 티 난다 | `--free-horizontal` (GUI '말풍선 밖 세로 글 가로쓰기') |
+| 글꼴이 들쭉날쭉하다(손글씨체·굵은 글씨가 섞임) | `--no-match-font` (GUI '원문 글꼴 따라가기' 끄기) |
 | 이름이 매번 다르게 번역된다 | 용어집 `names` 에 적는다 |
 | 어떤 모델도 번역을 거부한다 | JSON에 `refused: true` 로 남는다. 검수 탭에서 직접 입력 |
 
