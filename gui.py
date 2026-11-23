@@ -344,13 +344,13 @@ def config_toggles(config_name: str) -> tuple[bool, bool]:
     try:
         c = load_config(ROOT / (config_name or "config.yaml"))
     except Exception:  # noqa: BLE001  (깨진 설정 파일이라도 화면은 뜨게)
-        return False, True
-    return c.render.free_vertical == "horizontal", c.render.match_style and c.render.match_weight
+        return False, False
+    return c.render.free_vertical == "horizontal", c.render.match_font
 
 
 def run_pipeline(paths_text: str, out_root: str, config_name: str, renderer: str, force: bool, rerender: bool,
                  debug: bool = False, as_zip: bool = False, skip_front: bool = True,
-                 free_horizontal: bool = False, match_font: bool = True):
+                 free_horizontal: bool = False, match_font: bool = False):
     """skaldi CLI 를 자식 프로세스로 실행하고 로그·진행도를 실시간으로 흘려보낸다.
 
     입력이 여러 개여도 프로세스는 하나만 띄운다 (모델을 한 번만 로드하기 위해)."""

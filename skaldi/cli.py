@@ -86,7 +86,7 @@ def main(argv: list[str] | None = None) -> int:
                          "(--no-free-horizontal 이면 세로로). 주지 않으면 설정 파일의 render.free_vertical")
     ap.add_argument("--match-font", action=argparse.BooleanOptionalAction, default=None,
                     help="원문 글꼴 계열·굵기를 따라간다 (--no-match-font 면 모두 기본 고딕 한 가지). "
-                         "주지 않으면 설정 파일의 render.match_style·match_weight")
+                         "주지 않으면 설정 파일의 render.match_font")
     ap.add_argument("--export-only", action="store_true",
                     help="모델을 돌리지 않고, 이미 처리된 작업 폴더에서 결과만 내보낸다")
     args = ap.parse_args(argv)
