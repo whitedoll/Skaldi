@@ -87,6 +87,9 @@ class RenderCfg(BaseModel):
     jpeg_quality: int = 95
     compare: bool = True
     vertical_for_narrow: bool = False   # 좁고 긴 상자는 세로쓰기
+    # 번역문을 세로로 쓰는 것을 허용할지. false 면 말풍선 갈래·라벨·말풍선 밖 세로 글까지 모두 가로로 쓴다
+    # (Config.apply_vertical_policy). 예전 설정 파일과 같게 하려고 코드 기본은 true, config.yaml 은 false
+    vertical_text: bool = True
     narrow_ratio: float = 2.5           # 높이/폭 이 이 값 이상이면 '좁고 긴' 상자
     overlap_layout: str = "auto"        # 겹친 말풍선 글자 자리: auto(네모·폴리곤 중 작은 글자가 더 큰 쪽, 같으면 네모) | rect | poly
     vertical_short_len: int = 8         # short 모드에서 세로 한 열로 쓸 수 있는 글자 수 (한글·영숫자만 셈)
@@ -105,6 +108,7 @@ class RenderCfg(BaseModel):
     src_font_scale: float = 0.79        # 원문 글자 크기 추정 계수. 올리면 전체적으로 크게 그린다
     min_src_ratio: float = 0.8          # 원문 글자 크기의 이 배 밑으로는 줄이지 않는다(안 들어가면 단어 중간에서도
                                         # 줄을 바꾸고, 그래도 넘칠 때만 더 줄인다). 0 이면 끔
+    bubble_grow: float = 1.0            # 말풍선 대사는 원문 크기의 이 배까지 키워 말풍선을 채운다(안 들어가면 줄인다). 1 이면 원문 크기까지
     word_src_ratio: float = 0.7         # 단어 중간을 끊기 전에 원문 크기의 이 배까지는 단어 단위로 줄여 본다
                                         # (min_src_ratio 보다 작아야 쓰인다. 0 이면 바로 끊는다)
     match_style: bool = True            # 원문 글꼴 계열(고딕/명조/손글씨)을 따라감. 끄면 모두 기본 고딕
@@ -202,6 +206,7 @@ class ReviewCfg(BaseModel):
                                         # opus 는 약 2배 비용에 조금 더 꼼꼼했다
     effort: str = ""                    # low | medium | high. 빈 값이면 CLI 기본. 낮추면 생각 토큰이 줄어 싸고 빠르다
     apply_fixes: bool = True            # 고친 번역을 반영해 다시 그린다. false 면 JSON(review)·로그에만 남긴다
+    check_colors: bool = True           # 글자·외곽선 색이 원본과 눈에 띄게 다르면 원본 색으로 고친다
     image_long_side: int = 1568         # 보내는 이미지 긴 변(px). 줄이면 입력 토큰이 준다
     workers: int = 3                    # 동시에 검수할 장 수(GPU 를 안 쓰므로 여러 장을 함께 보낸다)
     timeout: int = 300                  # 한 장 제한 시간(초)
@@ -253,6 +258,23 @@ class Config(BaseModel):
         """놓친 글 보충을 할지. layout.fill_missed 가 auto 면 가로쓰기일 때만."""
         v = self.layout.fill_missed
         return (self.render.free_vertical == "horizontal") if v is None else bool(v)
+
+    def apply_vertical_policy(self) -> None:
+        """render.vertical_text 가 false 면 세로쓰기를 낳는 설정을 모두 가로로 돌린다.
+
+        말풍선 밖 긴 세로 글은 가로쓰기와 같은 방식(set_free_horizontal)으로 바꾸되, 놓친 글 보충(fill_missed)은
+        따로 켜 두지 않았으면 끈 채로 둔다 — 세로를 없애려는 것이지 손글씨 효과음까지 번역하려는 게 아니다.
+        CLI·GUI 의 다른 스위치를 다 적용한 뒤 마지막에 부른다(--no-free-horizontal 이 세로로 되돌리지 않게)."""
+        rc = self.render
+        if rc.vertical_text:
+            return
+        rc.overlap_vertical = "off"
+        rc.label_vertical = "off"
+        rc.vertical_for_narrow = False
+        if rc.free_vertical == "vertical":
+            if self.layout.fill_missed is None:
+                self.layout.fill_missed = False
+            self.set_free_horizontal(True)
 
     def set_match_font(self, on: bool) -> None:
         """원문 글꼴 따라가기(계열·굵기)를 켜고 끈다. 끄면 한 페이지가 모두 같은 글꼴이 된다.
