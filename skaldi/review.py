@@ -114,15 +114,15 @@ def limits_line() -> str:
                     ("seven_day_opus", "주간 Opus")):
         if k in first and k in last:
             parts.append(f"{name} {first[k] * 100:.0f}% → {last[k] * 100:.0f}%")
-    return ("구독 사용량(claude CLI 계정, 검수 첫 장·마지막 장 기준): " + " · ".join(parts)) if parts else ""
+    return ("구독 사용량(claude CLI 계정, 첫 호출·마지막 호출 기준): " + " · ".join(parts)) if parts else ""
 
 
 def available(cfg: Config) -> bool:
     return shutil.which(cfg.review.command) is not None
 
 
-def _image_block(path: Path, long_side: int) -> dict[str, Any]:
-    im = Image.open(path).convert("RGB")
+def _image_block(path: Path | Image.Image, long_side: int) -> dict[str, Any]:
+    im = (path if isinstance(path, Image.Image) else Image.open(path)).convert("RGB").copy()
     im.thumbnail((long_side, long_side))
     buf = io.BytesIO()
     im.save(buf, "JPEG", quality=88)
@@ -146,44 +146,41 @@ def _result_event(stdout: str) -> dict[str, Any] | None:
     return None
 
 
-def review_page(cfg: Config, page: Page, original: Path, rendered: Path) -> ReviewResult:
-    """한 장을 검수한다. 실패하거나 거절하면 error 에 이유를 담아 돌려준다(번역은 그대로 둔다)."""
-    rc = cfg.review
-    pairs = _pairs(page)
-    if not pairs:
-        return ReviewResult()
-    text = _PROMPT.format(target=cfg.translate.target_lang, pairs=json.dumps(pairs, ensure_ascii=False))
-    msg = {"type": "user", "message": {"role": "user", "content": [
-        _image_block(original, rc.image_long_side), _image_block(rendered, rc.image_long_side),
-        {"type": "text", "text": text}]}}
-    cmd = [shutil.which(rc.command) or rc.command, "-p", "--input-format", "stream-json",
+def call_claude(cfg: Config, content: list[dict[str, Any]], schema: dict[str, Any], *, model: str = "",
+                effort: str = "", timeout: int = 300, page: str = "", stage: str = STAGE
+                ) -> tuple[dict[str, Any] | None, dict[str, Any], str]:
+    """claude -p 한 번(도구 없이 한 턴, 이미지는 content 에 바로 싣는다). (JSON 답, 토큰·비용, 오류 문구).
+
+    토큰·비용은 TOKENS 에, 구독 사용률은 LIMITS 에 기록한다. 검수와 표지(cover.py)가 함께 쓴다."""
+    msg = {"type": "user", "message": {"role": "user", "content": content}}
+    cmd = [shutil.which(cfg.review.command) or cfg.review.command, "-p", "--input-format", "stream-json",
            "--output-format", "stream-json", "--verbose", "--tools", "", "--no-session-persistence",
-           "--json-schema", json.dumps(_SCHEMA)]
-    if rc.model:
-        cmd += ["--model", rc.model]
-    if rc.effort:
-        cmd += ["--effort", rc.effort]
+           "--json-schema", json.dumps(schema)]
+    if model:
+        cmd += ["--model", model]
+    if effort:
+        cmd += ["--effort", effort]
     t0 = time.time()
     try:
         p = subprocess.run(cmd, input=json.dumps(msg, ensure_ascii=False) + "\n", capture_output=True,
-                           text=True, encoding="utf-8", errors="replace", timeout=rc.timeout)
+                           text=True, encoding="utf-8", errors="replace", timeout=timeout)
     except subprocess.TimeoutExpired:
-        return ReviewResult(error=f"{rc.timeout}초 안에 끝나지 않음")
+        return None, {}, f"{timeout}초 안에 끝나지 않음"
     except OSError as e:
-        return ReviewResult(error=f"claude 를 실행하지 못함: {e}")
+        return None, {}, f"claude 를 실행하지 못함: {e}"
     secs = time.time() - t0
     lim = _limits(p.stdout)
     if lim:
         LIMITS.append(lim)
     ev = _result_event(p.stdout)
     if ev is None:
-        return ReviewResult(error=f"결과 없음 (종료 코드 {p.returncode}): {(p.stderr or p.stdout)[-300:].strip()}")
+        return None, {}, f"결과 없음 (종료 코드 {p.returncode}): {(p.stderr or p.stdout)[-300:].strip()}"
 
     u = ev.get("usage") or {}
-    model = next(iter(ev.get("modelUsage") or {}), rc.model or "claude")
-    mu = (ev.get("modelUsage") or {}).get(model, {})
+    name = next(iter(ev.get("modelUsage") or {}), model or "claude")
+    mu = (ev.get("modelUsage") or {}).get(name, {})
     usage = {
-        "model": model,
+        "model": name,
         "input": int(u.get("input_tokens") or 0),
         "cache_write": int(u.get("cache_creation_input_tokens") or 0),
         "cache_read": int(u.get("cache_read_input_tokens") or 0),
@@ -193,12 +190,12 @@ def review_page(cfg: Config, page: Page, original: Path, rendered: Path) -> Revi
         "seconds": round(secs, 1),
         "turns": ev.get("num_turns"),
     }
-    TOKENS.add(model, usage["input"] + usage["cache_write"] + usage["cache_read"], usage["output"], 2, secs,
+    n_img = sum(1 for c in content if c.get("type") == "image")
+    TOKENS.add(name, usage["input"] + usage["cache_write"] + usage["cache_read"], usage["output"], n_img, secs,
                cost_usd=usage["cost_usd"], backend="claude", cache_read=usage["cache_read"],
-               cache_write=usage["cache_write"], thinking=usage["thinking"],
-               page=Path(page.source).name, stage=STAGE)
+               cache_write=usage["cache_write"], thinking=usage["thinking"], page=page, stage=stage)
     if ev.get("is_error"):
-        return ReviewResult(error=f"claude 오류: {str(ev.get('result') or ev.get('subtype'))[:300]}", usage=usage)
+        return None, usage, f"claude 오류: {str(ev.get('result') or ev.get('subtype'))[:300]}"
     data = ev.get("structured_output")
     if not isinstance(data, dict):
         try:
@@ -206,7 +203,23 @@ def review_page(cfg: Config, page: Page, original: Path, rendered: Path) -> Revi
         except Exception:  # noqa: BLE001
             data = None
     if not isinstance(data, dict):
-        return ReviewResult(error=f"JSON 으로 답하지 않음(거절일 수 있다): {str(ev.get('result'))[:200]}", usage=usage)
+        return None, usage, f"JSON 으로 답하지 않음(거절일 수 있다): {str(ev.get('result'))[:200]}"
+    return data, usage, ""
+
+
+def review_page(cfg: Config, page: Page, original: Path, rendered: Path) -> ReviewResult:
+    """한 장을 검수한다. 실패하거나 거절하면 error 에 이유를 담아 돌려준다(번역은 그대로 둔다)."""
+    rc = cfg.review
+    pairs = _pairs(page)
+    if not pairs:
+        return ReviewResult()
+    text = _PROMPT.format(target=cfg.translate.target_lang, pairs=json.dumps(pairs, ensure_ascii=False))
+    content = [_image_block(original, rc.image_long_side), _image_block(rendered, rc.image_long_side),
+               {"type": "text", "text": text}]
+    data, usage, err = call_claude(cfg, content, _SCHEMA, model=rc.model, effort=rc.effort, timeout=rc.timeout,
+                                   page=Path(page.source).name, stage=STAGE)
+    if err:
+        return ReviewResult(error=err, usage=usage)
     return ReviewResult(fixes=[f for f in data.get("fixes") or [] if isinstance(f, dict)],
                         issues=[i for i in data.get("issues") or [] if isinstance(i, dict)],
                         colors=[c for c in data.get("colors") or [] if isinstance(c, dict)], usage=usage)
@@ -252,11 +265,11 @@ def apply_review(cfg: Config, page: Page, res: ReviewResult) -> int:
     return (len(applied) + len(colored)) if cfg.review.apply_fixes else 0
 
 
-def usage_line(u: dict[str, Any]) -> str:
+def usage_line(u: dict[str, Any], label: str = "Claude 검수") -> str:
     """'Claude 검수(sonnet) 입력 10,585(캐시 쓰기 10,583·읽기 0) · 출력 3,693(생각 2,105) · $0.079 · 29s'"""
     if not u:
         return ""
     total_in = u["input"] + u["cache_write"] + u["cache_read"]
     cost = f" · ${u['cost_usd']:.3f}" if u.get("cost_usd") is not None else ""
-    return (f"Claude 검수({u['model']}) 입력 {total_in:,}(캐시 쓰기 {u['cache_write']:,}·읽기 {u['cache_read']:,})"
+    return (f"{label}({u['model']}) 입력 {total_in:,}(캐시 쓰기 {u['cache_write']:,}·읽기 {u['cache_read']:,})"
             f" · 출력 {u['output']:,}(생각 {u['thinking']:,}){cost} · {u['seconds']:.0f}s")

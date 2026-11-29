@@ -85,6 +85,12 @@ perf:
   batch_pages: 4                # 이만큼씩 묶어 탐지·OCR → LLM → 그리기 순서로 돈다 (1이면 한 장씩)
                                 # 장마다 번갈아 하면 Ollama 와 VRAM 을 주고받느라 LLM 호출이 크게 느려진다
 
+cover:                          # 표지(첫 장) 제목 로고를 Claude CLI 가 SVG 로 다시 그린다. GUI '표지 제목 Claude 로 다시 그리기', CLI --cover
+  enabled: false
+  model: sonnet                 # 시험에서 sonnet 이 opus 보다 나았다(opus 는 권수 배지를 덮고 2.5배 비쌌다)
+  rounds: 2                     # 그린 결과를 보여 주고 고치게 하는 횟수. 회당 sonnet 약 $0.06(API 정가 기준)
+  min_area: 0.02                # 분할 모델 글자 중 상자가 페이지의 이 비율 이상인 것만 제목으로 지운다(작가명 등 작은 글은 둔다)
+
 review:                         # Claude CLI(claude -p)로 장마다 번역·깔끔함 검수. GUI 'Claude 검수' 체크, CLI --review
   enabled: false
   model: sonnet                 # sonnet(장당 약 $0.08·30초, API 정가 기준) | opus(약 2배) | haiku

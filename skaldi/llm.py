@@ -120,9 +120,10 @@ class TokenLog:
             return []
         t = self.total(rows)
         n = len(rows)
+        pages = len({r.page for r in rows if r.page}) or n
         cost = t["cost_usd"] or 0.0
-        return [f"Claude 합계: {n}장 · 입력 {t['prompt']:,}(캐시 쓰기 {t['cache_write']:,}·읽기 {t['cache_read']:,})"
-                f" · 출력 {t['output']:,}(생각 {t['thinking']:,}) · ${cost:.3f} (장당 ${cost / n:.3f},"
+        return [f"Claude 합계: {pages}장·호출 {n}번 · 입력 {t['prompt']:,}(캐시 쓰기 {t['cache_write']:,}·읽기 {t['cache_read']:,})"
+                f" · 출력 {t['output']:,}(생각 {t['thinking']:,}) · ${cost:.3f} (호출당 ${cost / n:.3f},"
                 f" 입력 {t['prompt'] // n:,} · 출력 {t['output'] // n:,}) · 호출 시간 합 {t['seconds']:.0f}s",
                 "  (금액은 API 정가 기준이다. 구독으로 쓰면 그만큼 사용 한도가 줄어든다)"]
 
