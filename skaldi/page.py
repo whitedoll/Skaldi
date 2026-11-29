@@ -66,6 +66,7 @@ class Page(BaseModel):
     regions: list[Region] = Field(default_factory=list)
     models: dict[str, str] = Field(default_factory=dict)
     warnings: list[str] = Field(default_factory=list)
+    review: dict | None = None                # Claude 검수 결과: 고친 번역(전·후·이유), 문제, 토큰·비용
     layout: list | None = Field(default=None, exclude=True)   # 분할 모델 결과(layout/<이름>.json 에 따로 둔다)
     timing: dict[str, float] = Field(default_factory=dict, exclude=True)   # 단계별 소요(로그 출력용, 저장하지 않음)
 

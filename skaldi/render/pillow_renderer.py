@@ -294,8 +294,13 @@ class PillowRenderer:
         base, minimum = max(6, int(base * fscale)), max(6, int(minimum * fscale))
         # 원문 글자 크기에서 너무 작아지지 않게 한다. 자리가 좁아 안 들어가면 더 줄이기 전에 단어 중간에서도
         # 줄을 바꾼다(fit_text). 한 페이지에서 번역문이 44~80px 로 제각각이던 것(test 011쪽)을 막는다
+        word_min = None
         if rc.min_src_ratio > 0 and rc.match_size and r.src_font_size:
+            page_min = minimum
             minimum = max(minimum, min(base, int(r.src_font_size * rc.min_src_ratio * fscale)))
+            # 단어 중간을 끊기 전에는 이 크기까지 단어 단위로 더 줄여 본다
+            if 0 < rc.word_src_ratio < rc.min_src_ratio:
+                word_min = max(page_min, int(r.src_font_size * rc.word_src_ratio * fscale))
         if cap:                                     # 같은 묶음(겹친 말풍선)의 글자 크기를 맞춘다
             base = max(minimum, min(base, cap))
         if r.poly and r.writing == "auto" and self._draw_poly(img, r, font_path, base, minimum, ratio,
@@ -320,7 +325,8 @@ class PillowRenderer:
                                                   self.fallback_path)
         else:
             size, lines, overflow = fit_text(r.text_ko, font_path, box_w, box_h, base, minimum,
-                                             rc.line_spacing, fallback=self.fallback_path)
+                                             rc.line_spacing, fallback=self.fallback_path,
+                                             word_minimum=word_min)
         r.font_size, r.overflow, r.vertical = size, overflow, vertical
         outline_w = max(1, round(size * ratio)) if ratio > 0 else 0
         bold_w = max(1, round(size * rc.fake_bold_ratio)) if fake_bold else 0
