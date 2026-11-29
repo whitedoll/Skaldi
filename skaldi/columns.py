@@ -22,6 +22,21 @@ import numpy as np
 from PIL import Image
 
 INK_LUM = 190           # 이보다 어두우면 잉크(검정·분홍·파랑·초록 글자 모두 걸린다. 흰 외곽선은 빠진다)
+
+
+def comp_glyph_size(sizes: list[float], areas: list[float]) -> float:
+    """글자 조각들의 크기(긴 변)와 넓이로 글자 크기 g 를 어림한다.
+
+    보통은 조각 개수 기준 80 백분위다. 그런데 바탕에 분홍 망점(톤)이 깔리면 점 하나하나가 잉크 조각으로
+    잡혀(분홍은 밝기 183 이라 INK_LUM 아래) 개수로는 점이 압도한다 — nashio 3권 10쪽: 63px 글자가 g=18 로
+    잡혀 번역문이 16px 로 작게 그려지고, 지우기 마스크(ink_glyph_mask)도 g 의 1.6 배 넘는 진짜 글자를 빼서
+    원문이 그대로 남았다. 넓이로 가중한 중앙값이 개수 기준의 2 배를 넘으면 잔조각이 압도한 것이므로 그쪽을 쓴다."""
+    g = float(np.percentile(sizes, 80))
+    order = np.argsort(sizes)
+    sz = np.asarray(sizes, float)[order]
+    cum = np.cumsum(np.asarray(areas, float)[order])
+    gw = float(sz[int(np.searchsorted(cum, 0.5 * cum[-1]))])
+    return gw if gw > 2.0 * g else g
 COLOR_SPLIT = 90        # 이웃 열의 글자 색 차이(RGB 거리)가 이보다 크면 다른 글로 본다
 
 
@@ -55,7 +70,7 @@ def find_columns(rgb: np.ndarray) -> tuple[list[Column], float]:
         comps.append((x, y, cw, ch, area, i))
     if len(comps) < 4:
         return [], 0.0
-    g = float(np.percentile([max(c[2], c[3]) for c in comps], 80))
+    g = comp_glyph_size([max(c[2], c[3]) for c in comps], [c[4] for c in comps])
     comps = [c for c in comps if 0.2 * g <= max(c[2], c[3]) <= 1.6 * g]
     if not comps:
         return [], 0.0
@@ -191,8 +206,10 @@ def ink_glyph_mask(rgb: np.ndarray, inner: tuple[int, int, int, int] | None = No
              and not (st[i][0] == 0 or st[i][1] == 0 or st[i][0] + st[i][2] >= w or st[i][1] + st[i][3] >= h)]
     if not comps:
         return out
-    g = float(np.percentile([max(st[i][2], st[i][3]) for i in comps], 80))
-    keep = [i for i in comps if max(st[i][2], st[i][3]) <= 1.6 * g]
+    g = comp_glyph_size([max(st[i][2], st[i][3]) for i in comps], [st[i][4] for i in comps])
+    # 망점 같은 잔조각은 글자가 아니다. g 를 넓이로 다시 잡았을 때만 아래쪽도 거른다(예전 결과는 그대로)
+    lo = 0.2 * g if g > float(np.percentile([max(st[i][2], st[i][3]) for i in comps], 80)) else 0
+    keep = [i for i in comps if lo <= max(st[i][2], st[i][3]) <= 1.6 * g]
     if inner:
         ix1, iy1, ix2, iy2 = inner
         keep = [i for i in keep if st[i][0] < ix2 and st[i][0] + st[i][2] > ix1

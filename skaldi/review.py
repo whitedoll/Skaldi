@@ -39,8 +39,11 @@ _SCHEMA = {
         "issues": {"type": "array", "items": {"type": "object", "properties": {
             "id": {"type": ["integer", "null"]}, "what": {"type": "string"}, "where": {"type": "string"}},
             "required": ["what"]}},
+        "colors": {"type": "array", "items": {"type": "object", "properties": {
+            "id": {"type": "integer"}, "fill": {"type": "string"}, "outline": {"type": ["string", "null"]},
+            "why": {"type": "string"}}, "required": ["id", "fill"]}},
     },
-    "required": ["fixes", "issues"],
+    "required": ["fixes", "issues", "colors"],
 }
 
 _PROMPT = """일본 만화 한 페이지의 {target} 번역 결과를 검수한다. 첫 이미지는 원본, 둘째는 번역문을 그려 넣은 페이지다.
@@ -50,6 +53,9 @@ _PROMPT = """일본 만화 한 페이지의 {target} 번역 결과를 검수한�
    ko 에는 그대로 그릴 번역문만 넣는다(따옴표·설명 금지). 말풍선에 들어가야 하니 원래 번역보다 길게 늘이지 않는다.
 2) 깔끔함(issues): 번역 페이지에서 덜 지워진 원문 글자, 얼룩·번짐, 글자 겹침·잘림, 그림(얼굴 등)을 가린 글,
    지나치게 작거나 큰 글자를 짧게 적는다. 해당 쌍이 있으면 id, 없으면 null. where 는 페이지 안 대략 위치.
+3) 글자 색(colors): 번역문의 글자 색이나 외곽선 색이 원본 그 자리 글자와 눈에 띄게 다를 때만(예: 원본은 분홍 글자인데
+   검정으로 그림, 원본은 흰 글자에 검은 외곽선인데 검정 글자로 그림) 원본 색을 적는다. fill 은 글자 채움 색,
+   outline 은 외곽선 색(외곽선이 없으면 null). 둘 다 #RRGGBB. 비슷하면 넣지 않는다.
 문제가 없으면 빈 배열로 답한다.
 
 원문·번역 쌍(id 는 영역 번호):
@@ -60,8 +66,55 @@ _PROMPT = """일본 만화 한 페이지의 {target} 번역 결과를 검수한�
 class ReviewResult:
     fixes: list[dict[str, Any]] = field(default_factory=list)
     issues: list[dict[str, Any]] = field(default_factory=list)
+    colors: list[dict[str, Any]] = field(default_factory=list)
     error: str = ""
     usage: dict[str, Any] = field(default_factory=dict)
+
+
+# claude CLI 가 stream-json 으로 알려 주는 구독 사용량(rate_limit_event). 5시간·7일 창의 사용률(0~1)이다.
+# 같은 계정을 쓰는 다른 대화(claude.ai·데스크톱 앱 포함)도 같은 창을 쓰므로, 작업 앞뒤 차이는 그 사이 쓴 전부다.
+LIMITS: list[dict[str, Any]] = []
+
+
+def _limits(stdout: str) -> dict[str, Any] | None:
+    for line in stdout.splitlines():
+        try:
+            ev = json.loads(line)
+        except json.JSONDecodeError:
+            continue
+        if ev.get("type") == "rate_limit_event":
+            info = ev.get("rate_limit_info") or {}
+            win = info.get("unifiedWindows") or {}
+            out = {"time": time.time(), "status": info.get("status")}
+            for k in ("five_hour", "seven_day", "seven_day_opus", "seven_day_sonnet"):
+                if k in win and win[k].get("utilization") is not None:
+                    out[k] = float(win[k]["utilization"])
+                    out[k + "_resets"] = win[k].get("resetsAt")
+            return out
+    return None
+
+
+def _hex(s: Any) -> list[int] | None:
+    s = str(s or "").strip().lstrip("#")
+    if len(s) != 6:
+        return None
+    try:
+        return [int(s[i:i + 2], 16) for i in (0, 2, 4)]
+    except ValueError:
+        return None
+
+
+def limits_line() -> str:
+    """'Pro 사용량(claude CLI 계정): 5시간 31% → 38% · 주간 5% → 6%'. 기록이 없으면 빈 문자열."""
+    if not LIMITS:
+        return ""
+    first, last = min(LIMITS, key=lambda d: d["time"]), max(LIMITS, key=lambda d: d["time"])
+    parts = []
+    for k, name in (("five_hour", "5시간"), ("seven_day", "주간"), ("seven_day_sonnet", "주간 Sonnet"),
+                    ("seven_day_opus", "주간 Opus")):
+        if k in first and k in last:
+            parts.append(f"{name} {first[k] * 100:.0f}% → {last[k] * 100:.0f}%")
+    return ("구독 사용량(claude CLI 계정, 검수 첫 장·마지막 장 기준): " + " · ".join(parts)) if parts else ""
 
 
 def available(cfg: Config) -> bool:
@@ -119,6 +172,9 @@ def review_page(cfg: Config, page: Page, original: Path, rendered: Path) -> Revi
     except OSError as e:
         return ReviewResult(error=f"claude 를 실행하지 못함: {e}")
     secs = time.time() - t0
+    lim = _limits(p.stdout)
+    if lim:
+        LIMITS.append(lim)
     ev = _result_event(p.stdout)
     if ev is None:
         return ReviewResult(error=f"결과 없음 (종료 코드 {p.returncode}): {(p.stderr or p.stdout)[-300:].strip()}")
@@ -152,7 +208,8 @@ def review_page(cfg: Config, page: Page, original: Path, rendered: Path) -> Revi
     if not isinstance(data, dict):
         return ReviewResult(error=f"JSON 으로 답하지 않음(거절일 수 있다): {str(ev.get('result'))[:200]}", usage=usage)
     return ReviewResult(fixes=[f for f in data.get("fixes") or [] if isinstance(f, dict)],
-                        issues=[i for i in data.get("issues") or [] if isinstance(i, dict)], usage=usage)
+                        issues=[i for i in data.get("issues") or [] if isinstance(i, dict)],
+                        colors=[c for c in data.get("colors") or [] if isinstance(c, dict)], usage=usage)
 
 
 def apply_review(cfg: Config, page: Page, res: ReviewResult) -> int:
@@ -171,8 +228,20 @@ def apply_review(cfg: Config, page: Page, res: ReviewResult) -> int:
         if cfg.review.apply_fixes:
             r.text_ko = new
         applied.append(rec)
+    colored = []
+    if cfg.review.check_colors:
+        for c in res.colors:
+            r = by_id.get(c.get("id"))
+            fill = _hex(c.get("fill"))
+            if r is None or not r.render or fill is None:
+                continue
+            outline = _hex(c.get("outline"))
+            colored.append({"id": r.id, "fill": fill, "outline": outline, "why": str(c.get("why") or ""),
+                            "before": [r.text_rgb, r.outline_rgb, r.text_color]})
+            if cfg.review.apply_fixes:
+                r.color_fix, r.outline_fix = fill, outline
     page.warnings = [w for w in page.warnings if not w.startswith("검수")]     # 다시 검수하면 옛 경고는 지운다
-    page.review = {"fixes": applied, "issues": res.issues, "error": res.error, "usage": res.usage,
+    page.review = {"colors": colored, "fixes": applied, "issues": res.issues, "error": res.error, "usage": res.usage,
                    "applied": cfg.review.apply_fixes}
     if res.error:
         page.warnings.append(f"검수 실패: {res.error}")
@@ -180,7 +249,7 @@ def apply_review(cfg: Config, page: Page, res: ReviewResult) -> int:
         rid = i.get("id")
         page.warnings.append(f"검수: {i.get('what', '')}" + (f" (id={rid})" if rid is not None else "")
                              + (f" — {i['where']}" if i.get("where") else ""))
-    return len(applied) if cfg.review.apply_fixes else 0
+    return (len(applied) + len(colored)) if cfg.review.apply_fixes else 0
 
 
 def usage_line(u: dict[str, Any]) -> str:

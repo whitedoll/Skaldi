@@ -36,6 +36,8 @@ class Region(BaseModel):
     weight_ratio: float | None = None         # 획 폭 / 글자 크기 (굵기 판정값)
     text_rgb: list[int] | None = None         # 원문 획 색 (측정값). None 이면 text_color 규칙
     outline_rgb: list[int] | None = None      # 원문 외곽선 색 (있을 때)
+    color_fix: list[int] | None = None        # Claude 검수가 원본을 보고 정한 글자 색. 있으면 측정값보다 우선
+    outline_fix: list[int] | None = None      # 같은 검수의 외곽선 색(없으면 글자 색의 반대 밝기)
     needs_review: bool = False                # 원문이 불명확하거나 번역 모델이 뜻을 못 잡음 → 원본 유지
     body_box: list[int] | None = None         # 말풍선 안쪽에 실제로 글자가 들어가는 사각형 (픽셀 측정값)
     target_box: list[int] | None = None       # 글자를 넣을 영역 (말풍선 넓히기 등으로 조정된 값)

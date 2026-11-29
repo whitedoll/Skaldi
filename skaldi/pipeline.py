@@ -528,6 +528,8 @@ class Pipeline:
         console.print(f"[bold]{len(images)}장 처리, 렌더러: {', '.join(renderers)}[/bold]")
         t0 = time.time()
         TOKENS.reset()
+        from .review import LIMITS
+        LIMITS.clear()
         try:
             self._run_pages(images, glossary, renderers, rerender, force, front)
         finally:
@@ -538,8 +540,12 @@ class Pipeline:
     def _report_tokens(self) -> None:
         """이번 작업의 토큰 합계를 찍는다. Claude 검수 합계는 늘 찍고, 로컬 LLM 은 합계 한 줄(--debug 면 단계·모델별까지).
         --debug 면 작업 폴더에 호출별 tokens.csv 를 남긴다."""
+        from .review import limits_line
+
         for i, ln in enumerate(TOKENS.claude_lines()):
             console.print(ln, style="bold magenta" if i == 0 else "dim", markup=False)
+        if TOKENS.claude_lines() and (ll := limits_line()):
+            console.print(ll, style="bold magenta", markup=False)
         lines = TOKENS.summary_lines()
         if lines:
             console.print(lines[0], style="dim", markup=False)
@@ -640,11 +646,16 @@ class Pipeline:
         for (src, page, _), res in zip(todo, results):
             n = apply_review(self.cfg, page, res)
             line = usage_line(res.usage)
-            console.print(f"[cyan]{escape(src.name)}[/cyan] " + (line or "Claude 검수")
-                          + f" · 고침 {len(page.review['fixes'])} · 문제 {len(res.issues)}", markup=True)
+            console.print(f"[cyan]{escape(src.name)}[/cyan] " + escape(line or "Claude 검수")
+                          + f" · 고침 {len(page.review['fixes'])} · 색 {len(page.review['colors'])}"
+                          + f" · 문제 {len(res.issues)}", markup=True)
             for f in page.review["fixes"]:
                 console.print(f"  ✎ id={f['id']} {f['before']} → {f['after']}"
                               + (f"  ({f['why']})" if f["why"] else ""), markup=False, style="dim")
+            for c in page.review["colors"]:
+                hx = lambda v: "#%02x%02x%02x" % tuple(v) if v else "없음"   # noqa: E731
+                console.print(f"  🎨 id={c['id']} 글자 {hx(c['fill'])} · 외곽선 {hx(c['outline'])}"
+                              + (f"  ({c['why']})" if c["why"] else ""), markup=False, style="dim")
             for w in page.warnings:
                 if w.startswith("검수"):
                     console.print(f"  [yellow]! {escape(w)}[/yellow]")

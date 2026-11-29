@@ -74,6 +74,12 @@ class PillowRenderer:
         획 색 측정이 회색으로 흔들려서, 배경 밝기로 정하는 기존 규칙(검정/흰색/검정+흰 외곽선)이
         더 안정적이다."""
         rc = self.cfg.render
+        if r.color_fix:                             # Claude 검수가 원본을 보고 정한 색(측정이 틀린 자리)
+            fill = tuple(r.color_fix)
+            if r.outline_fix:
+                return fill, tuple(r.outline_fix)
+            lum = 0.299 * fill[0] + 0.587 * fill[1] + 0.114 * fill[2]
+            return fill, ((0, 0, 0) if lum > 128 else (255, 255, 255))
         base_fill = (255, 255, 255) if r.text_color == "white" else (0, 0, 0)
         base_stroke = (0, 0, 0) if r.text_color == "white" else (255, 255, 255)
         if rc.match_color and r.text_rgb and max(r.text_rgb) - min(r.text_rgb) > 40:
@@ -229,8 +235,17 @@ class PillowRenderer:
                 r.src_font_size = min(fallback, min(max(10, r.w()), max(10, r.h())))
 
     def _base_for(self, r: Region, page_base: int) -> int:
-        """이 영역의 기준 글자 크기. 원문을 잰 값이 있으면 그것을 쓴다(판형에 휘둘리지 않는다)."""
-        return r.src_font_size if (self.cfg.render.match_size and r.src_font_size) else page_base
+        """이 영역의 기준 글자 크기. 원문을 잰 값이 있으면 그것을 쓴다(판형에 휘둘리지 않는다).
+
+        말풍선 대사는 원문 크기의 bubble_grow 배까지 키워 본다(자리에 안 들어가면 맞춤 단계가 줄인다).
+        한글은 같은 글자 크기에서 한자·가나보다 작아 보이고, 세로 몇 열로 말풍선 높이를 채우던 원문과 달리
+        가운데 작은 덩어리로 모여 말풍선이 비어 보였다(nashio 3권 4쪽: 원문 32px 를 그대로 31px 로)."""
+        rc = self.cfg.render
+        if not (rc.match_size and r.src_font_size):
+            return page_base
+        if r.kind == "bubble_text" and rc.bubble_grow > 1:
+            return int(r.src_font_size * rc.bubble_grow)
+        return r.src_font_size
 
     def _group_caps(self, page: Page, base: int, minimum: int) -> dict[int, int]:
         """겹친 말풍선 묶음(r.group)마다 글자 크기 상한 = 묶음에서 가장 작게 들어가는 크기.
@@ -307,20 +322,24 @@ class PillowRenderer:
                                                               fake_bold, fill, stroke_fill):
             return
 
-        # 원문이 세로 한 열인 라벨(r.writing): 세로 제목은 원래 크게 쓰므로 기준 크기 대신 자리 폭을 상한으로
-        label_col = r.writing in ("vertical", "sideways")
+        writing = r.writing
+        if not rc.vertical_text and writing in ("vertical", "sideways") or (
+                not rc.vertical_text and writing == "vcols" and r.kind == "bubble_text"):
+            writing = "auto"                        # 세로쓰기를 막았으면 예전 JSON 의 세로 표시도 가로로 그린다
+        # 원문이 세로 한 열인 라벨(writing): 세로 제목은 원래 크게 쓰므로 기준 크기 대신 자리 폭을 상한으로
+        label_col = writing in ("vertical", "sideways")
         if label_col:
             base = max(base, int(min(box_w, box_h) * 0.8))
-        if r.writing == "sideways":                 # 가로 한 줄을 시계 방향으로 90° 돌린다: 세운 상자에서 맞춘다
+        if writing == "sideways":                   # 가로 한 줄을 시계 방향으로 90° 돌린다: 세운 상자에서 맞춘다
             box_w, box_h = box_h, box_w
             angle -= 90.0
-        vertical = r.writing in ("vertical", "vcols") or (
-            r.writing == "auto" and rc.vertical_for_narrow and box_h / box_w >= rc.narrow_ratio)
+        vertical = writing in ("vertical", "vcols") or (
+            writing == "auto" and rc.vertical_for_narrow and box_h / box_w >= rc.narrow_ratio)
         if vertical:                                # 한 글자씩 세로로 (라벨은 원문처럼 한 열)
             text = r.text_ko.replace("...", "…").replace("..", "‥")
             size, cols, overflow = fit_vertical(text, box_w, box_h, base, minimum, rc.line_spacing,
                                                 max_cols=1 if label_col else None)
-        elif r.writing == "sideways":               # 원문처럼 한 줄로
+        elif writing == "sideways":                 # 원문처럼 한 줄로
             size, lines, overflow = _fit_one_line(r.text_ko, font_path, box_w, box_h, base, minimum,
                                                   self.fallback_path)
         else:
