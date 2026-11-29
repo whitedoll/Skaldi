@@ -615,6 +615,7 @@ def build() -> gr.Blocks:
             with gr.Row():
                 review_cb = gr.Checkbox(label="Claude 검수 (번역·깔끔함)", value=_rv,
                                         info="그린 뒤 claude CLI 로 장마다 오역·판독 오류를 고치고 덜 지운 자국을 경고로 남긴다. "
+                                             "앞장(표지·권두 일러스트·목차)과 본문 시작도 Claude 가 가린다. "
                                              "장당 약 30초·$0.08(sonnet, API 정가 기준). 로그에 장마다·합계 토큰과 금액이 찍힌다")
                 cover_cb = gr.Checkbox(label="표지 제목 Claude 로 다시 그리기", value=_cv,
                                        info="첫 장의 일본어 제목 로고를 지우고 Claude 가 SVG 로 그린 한글 로고를 얹는다. "
