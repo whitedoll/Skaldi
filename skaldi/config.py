@@ -143,7 +143,14 @@ class LayoutCfg(BaseModel):
     sfx: bool = True                    # 효과음으로 분할된 글자는 번역해 그리지 않고 원본을 둔다
     body: bool = False                  # 말풍선 본체를 모델 윤곽으로도 재어 넓은 쪽을 쓴다(효과는 거의 중립)
     erase: bool = True                  # 지울 픽셀을 모델 글자 근처로 줄인다(비치는 그림 선·손을 안 지운다)
-    fill_missed: bool = False           # 탐지기가 놓친 글 덩어리를 모델 글자 마스크로 찾아 영역으로 보탠다(손글씨 효과음도 잡혀 기본은 끈다)
+    # 탐지기가 놓친 글 덩어리를 모델 글자 마스크로 찾아 영역으로 보탠다. 손글씨 효과음도 잡혀서 auto(None)는
+    # 가로쓰기(render.free_vertical: horizontal)일 때만 켠다. true/false 로 적으면 그 값을 따른다
+    fill_missed: bool | None = None
+
+    @field_validator("fill_missed", mode="before")
+    @classmethod
+    def _fill_auto(cls, v: Any) -> Any:
+        return None if isinstance(v, str) and v.strip().lower() == "auto" else v
     repo: str = "mayocream/koharu-layout-rfdetr-seg-2xl-1152"
     bubble_threshold: float = 0.5       # 모델 카드 권장값
     text_threshold: float = 0.25
@@ -211,6 +218,8 @@ class Config(BaseModel):
 
         켜면 함께 검증한 지우기 설정까지 맞춘다 — 가로로 쓰면서 흰 외곽선 띠를 남기면 세로 열 모양 얼룩이
         남고(free_halo=lama), 원래 해상도로 메우면 두꺼운 띠 자리에 흰 얼룩·회색 줄이 남는다(lama_size 1024).
+        메운 자리 경계도 살짝 흐린다(lama_feather 2). 놓친 글 보충(layout.fill_missed: auto)도 이 스위치를 따른다.
+        그래서 config.yaml 에 이 스위치만 켜면 예전 config_horizontal.yaml 프리셋과 같아진다.
         설정 파일에 이미 다른 값을 적어 두었으면 그 값을 따른다. 끄면 쓰기 방식만 세로로 되돌린다."""
         if on:
             self.render.free_vertical = "horizontal"
@@ -218,8 +227,15 @@ class Config(BaseModel):
                 self.erase.free_halo = "lama"
             if self.erase.lama_size <= 0:
                 self.erase.lama_size = 1024
+            if self.erase.lama_feather <= 0:
+                self.erase.lama_feather = 2
         elif self.render.free_vertical == "horizontal":
             self.render.free_vertical = "vertical"
+
+    def fill_missed(self) -> bool:
+        """놓친 글 보충을 할지. layout.fill_missed 가 auto 면 가로쓰기일 때만."""
+        v = self.layout.fill_missed
+        return (self.render.free_vertical == "horizontal") if v is None else bool(v)
 
     def set_match_font(self, on: bool) -> None:
         """원문 글꼴 따라가기(계열·굵기)를 켜고 끈다. 끄면 한 페이지가 모두 같은 글꼴이 된다.

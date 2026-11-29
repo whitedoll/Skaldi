@@ -182,7 +182,9 @@ uv run python -m skaldi "book.zip" --config config_book.yaml
 
 파일 맨 위에 `base: config.yaml` 을 적으면 그 파일을 먼저 읽고 **바꾼 값만** 덮어쓴다. 통째로 복사하지 않아도 되고, `config.yaml` 을 고치면 같이 따라간다.
 
-**말풍선 없는 세로 글이 많은 작품**(소설식 나레이션·대사)은 `config_horizontal.yaml` 을 고른다. 기본은 긴 세로 글을 원문 열 자리에 세로로 쓰는데, 이 프리셋은 원문 자리 근처를 이웃 글자까지만 조금 넓혀 **가로로** 쓰고, 흰 외곽선 띠까지 지워서 세로 열 모양의 흰 얼룩이 남지 않게 한다.
+**말풍선 없는 세로 글이 많은 작품**(소설식 나레이션·대사)은 `config_horizontal.yaml` 을 고른다. 기본은 긴 세로 글을 원문 열 자리에 세로로 쓰는데, 이 프리셋은 원문 자리 근처를 이웃 글자까지만 조금 넓혀 **가로로** 쓰고, 흰 외곽선 띠까지 지워서 세로 열 모양의 흰 얼룩이 남지 않게 한다. 탐지기가 놓친 세로 대사도 찾아 보탠다.
+
+설정 파일을 바꾸지 않고 `config.yaml` 그대로 **'말풍선 밖 세로 글 가로쓰기' 체크박스만 켜도(CLI `--free-horizontal`) 이 프리셋과 똑같다.** 작품마다 체크박스만 켜고 끄면 된다.
 
 자주 만지는 값만 추리면 이렇다. 나머지는 파일 안 주석과 [내부 동작](docs/내부동작.md)에 있다.
 
@@ -201,7 +203,7 @@ uv run python -m skaldi "book.zip" --config config_book.yaml
 | `erase.free_halo` | keep | 그림 위 흰 외곽선 글씨: `keep`(띠는 두고 글자만 덮음) / `lama`(띠까지 지움) |
 | `erase.lama_size` | 0 | LaMa 를 돌릴 페이지 긴 변. 1024 쯤으로 줄이면 두꺼운 자리에서 흰 얼룩·회색 줄이 덜 남는다. 0이면 원래 크기 |
 | `layout.enabled` | true | 말풍선·글자·효과음 분할 모델 사용(장당 +2.4초) |
-| `layout.fill_missed` | false | 탐지기가 통째로 놓친 대사(말풍선 밖 세로 글 등)를 분할 모델로 찾아 보탠다. 손글씨 효과음도 대사로 잡혀 번역될 수 있어 기본은 끈다 |
+| `layout.fill_missed` | auto | 탐지기가 통째로 놓친 대사(말풍선 밖 세로 글 등)를 분할 모델로 찾아 보탠다. 손글씨 효과음도 대사로 잡혀 번역될 수 있어 `auto` 는 가로쓰기를 켰을 때만 켠다. `true`/`false` 로 고정할 수 있다 |
 | `perf.batch_pages` | 4 | 이만큼씩 묶어 탐지·OCR → 번역 → 그리기 순서로 돈다. 1이면 한 장씩(느림) |
 | `frontmatter.skip` | true | 표지·속표지는 번역하지 않고 원본을 둔다 |
 
@@ -212,7 +214,7 @@ uv run python -m skaldi "book.zip" --config config_book.yaml
 | 번역이 시작되지 않는다 | Ollama가 실행 중인지, 모델을 받았는지 → `uv run python scripts/setup_check.py` |
 | 너무 느리다 | GPU를 못 잡은 경우가 많다. 위 점검에서 GPU 이름이 보이는지 확인 |
 | 글자가 일본어로 남아 있다 | 효과음·신음·읽기 실패로 **일부러 원본을 남긴 것**이다. JSON의 `notes` 에 이유가 적힌다. 번역시키려면 검수 탭에서 `category` 를 `dialogue` 로 바꾸고 `render` 를 켠다 |
-| 대사가 통째로 번역 안 되고 남아 있다 (JSON에 그 자리 영역이 없다) | 탐지기가 놓친 것이다. `layout.fill_missed: true` 로 켜면 분할 모델로 보탠다. 보탠 영역은 `notes` 에 '분할 모델 보충' 으로 적힌다. 효과음까지 번역되면 다시 끈다 |
+| 대사가 통째로 번역 안 되고 남아 있다 (JSON에 그 자리 영역이 없다) | 탐지기가 놓친 것이다. 가로쓰기를 켜거나 `layout.fill_missed: true` 로 켜면 분할 모델로 보탠다. 보탠 영역은 `notes` 에 '분할 모델 보충' 으로 적힌다. 효과음까지 번역되면 다시 끈다 |
 | 번역문이 말풍선을 넘친다 | JSON에 `overflow: true` 로 표시된다. 검수 탭에서 문장을 줄이는 게 가장 깔끔하다 |
 | 글자가 너무 작다 | `render.src_font_scale` 을 올리거나, `erase.widen_bubbles: true` 로 말풍선을 넓힌다 |
 | 자리마다 글자 크기가 너무 다르다 | `render.min_src_ratio` 를 0.9 쯤으로 올린다(대신 단어 중간 줄바꿈이 늘어난다) |

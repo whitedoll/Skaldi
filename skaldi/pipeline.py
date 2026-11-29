@@ -278,7 +278,7 @@ class Pipeline:
         regions = split_by_color(image, merge_free_columns(regions))
         # 놓친 글 보충은 색 나누기 뒤에 본다. 색 나누기는 열이 적은 색 묶음을 버리는데, 그 열이 상자에서 빠진 채
         # 남았다(test 011쪽 「はいっ……」 — 탐지 상자 안에 있었지만 나눈 뒤 어느 영역에도 안 들었다)
-        if layout_items is not None and self.cfg.layout.fill_missed:
+        if layout_items is not None and self.cfg.fill_missed():
             regions += self._missed_regions(layout_items, regions, image)
         for i, r in enumerate(regions):
             r.id = i

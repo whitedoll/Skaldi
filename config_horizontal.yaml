@@ -1,6 +1,7 @@
 # 말풍선 없는 세로 글(소설식 나레이션·대사)을 가로로 읽게 바꾸는 프리셋.
 # base 로 config.yaml 을 먼저 읽고 아래 값만 덮는다. 다른 설정은 config.yaml 을 고치면 함께 바뀐다.
 # GUI 의 '설정 파일' 목록에서 고르거나, CLI 에서 --config config_horizontal.yaml 로 쓴다.
+# config.yaml 에 '말풍선 밖 세로 글 가로쓰기' 체크(CLI --free-horizontal)만 켜도 아래 값이 모두 같게 켜진다.
 base: config.yaml
 
 erase:
