@@ -213,6 +213,20 @@ class ReviewCfg(BaseModel):
     max_cost_usd: float = 0.0           # 한 작업에서 금액(API 정가 기준)이 이를 넘으면 남은 장 검수를 멈춘다. 0이면 제한 없음
 
 
+class CoverCfg(BaseModel):
+    """표지 제목 로고를 Claude CLI 가 SVG 로 다시 그린다(cover.py). claude CLI 설정(review.command)을 같이 쓴다."""
+    enabled: bool = False
+    model: str = "sonnet"               # nashio 3권 시험: sonnet 이 opus 보다 나았다(opus 는 배지를 덮었고 2.5배 비쌌다)
+    effort: str = ""
+    rounds: int = 2                     # 그린 결과를 보여 주고 고치게 하는 횟수(1 이면 한 번 그리고 끝). 회당 sonnet 약 $0.06
+    min_area: float = 0.02              # 분할 모델 글자 중 상자가 페이지의 이 비율 이상인 것만 제목으로 지운다(작가명 등은 둔다)
+    lama_size: int = 1024               # 지울 때 페이지 긴 변. 제목처럼 큰 자리는 줄여 메워야 얼룩이 덜 남는다
+    lama_feather: int = 3
+    image_long_side: int = 1568         # Claude 에 보내는 이미지 긴 변
+    fonts_dir: str = "fonts"            # SVG 에 쓸 수 있는 글꼴(이 폴더의 ttf)
+    timeout: int = 600
+
+
 class PerfCfg(BaseModel):
     batch_pages: int = 4                # 이만큼씩 묶어 탐지·OCR → LLM → 그리기 순서로 돈다.
                                         # 장마다 번갈아 하면 우리 프로세스와 Ollama 가 VRAM 을 주고받느라
@@ -232,6 +246,7 @@ class Config(BaseModel):
     layout: LayoutCfg = LayoutCfg()
     perf: PerfCfg = PerfCfg()
     review: ReviewCfg = ReviewCfg()
+    cover: CoverCfg = CoverCfg()
     anytext: AnyTextCfg = AnyTextCfg()
     qwen: QwenCfg = QwenCfg()
 

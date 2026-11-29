@@ -532,10 +532,44 @@ class Pipeline:
         LIMITS.clear()
         try:
             self._run_pages(images, glossary, renderers, rerender, force, front)
+            if self.cfg.cover.enabled:
+                first = (list_images(input_dir) or [None])[0]
+                if first is not None and first in images:
+                    self._redraw_cover(first, renderers)
         finally:
             self.close()
             self._report_tokens()
         console.print(f"[dim]처리 시간 {time.time() - t0:.1f}s ({len(images)}장, 장당 {(time.time() - t0) / max(1, len(images)):.1f}s)[/dim]")
+
+    def _redraw_cover(self, src: Path, renderers: list[str]) -> None:
+        """표지 제목을 Claude 가 SVG 로 다시 그려 결과 자리에 둔다(cover.py). 실패하면 원본(또는 그린 결과)을 둔다."""
+        from .cover import redraw_cover
+        from .review import available
+
+        if not available(self.cfg):
+            console.print(f"[yellow]! 표지: '{self.cfg.review.command}' 를 찾을 수 없어 건너뜁니다[/yellow]")
+            return
+        emit("stage", name="Claude 표지")
+        console.print(f"[magenta]{escape(src.name)} 표지 제목을 Claude({self.cfg.cover.model})가 다시 그립니다[/magenta]")
+        image = Image.open(src).convert("RGB")
+        items = self.layout_items(src, image)
+        title_ja = title_ko = ""
+        jpath = self.json_path(src)
+        if jpath.exists():
+            regions = [r for r in Page.load(jpath).regions if r.text_ja.strip()]
+            if regions:
+                big = max(regions, key=lambda r: r.w() * r.h())
+                title_ja, title_ko = big.text_ja, big.text_ko
+        out, rec = redraw_cover(self.cfg, self.eraser, src, image, items, title_ja, title_ko,
+                                work=self.out if self.debug else None,
+                                log=lambda s: console.print(f"  {s}", markup=False))
+        if out is None:
+            console.print(f"  [yellow]! 표지를 다시 그리지 못해 그대로 둡니다: {escape(str(rec.get('error')))}[/yellow]")
+            return
+        for name in renderers:
+            path = self.render_path(src, name)
+            save_image(out, path, self.cfg.render.jpeg_quality)
+            console.print(f"  → 표지({name}): {path}  제목: {rec.get('title_ko', '')}", markup=False)
 
     def _report_tokens(self) -> None:
         """이번 작업의 토큰 합계를 찍는다. Claude 검수 합계는 늘 찍고, 로컬 LLM 은 합계 한 줄(--debug 면 단계·모델별까지).

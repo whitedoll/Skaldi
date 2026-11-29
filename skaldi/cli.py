@@ -90,6 +90,8 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--vertical-text", action=argparse.BooleanOptionalAction, default=None,
                     help="번역문을 세로로 쓰는 것을 허용한다(--no-vertical-text 면 말풍선·라벨·말풍선 밖 글 모두 가로로). "
                          "주지 않으면 설정 파일의 render.vertical_text")
+    ap.add_argument("--cover", action=argparse.BooleanOptionalAction, default=None,
+                    help="표지(첫 장) 제목 로고를 Claude CLI 가 SVG 로 다시 그린다. 주지 않으면 설정 파일의 cover.enabled")
     ap.add_argument("--review", action=argparse.BooleanOptionalAction, default=None,
                     help="그린 뒤 Claude CLI(claude -p)로 장마다 번역·깔끔함을 검수하고 고친 번역으로 다시 그린다. "
                          "장마다·작업 끝에 Claude 토큰과 금액(API 정가 기준)을 찍는다. 주지 않으면 설정 파일의 review.enabled")
@@ -112,6 +114,8 @@ def main(argv: list[str] | None = None) -> int:
         cfg.review.enabled = args.review
     if args.review_model:
         cfg.review.model = args.review_model
+    if args.cover is not None:
+        cfg.cover.enabled = args.cover
     if args.vertical_text is not None:
         cfg.render.vertical_text = args.vertical_text
     cfg.apply_vertical_policy()                 # 다른 스위치를 다 적용한 뒤에(세로쓰기를 막으면 모두 가로로)
