@@ -38,6 +38,7 @@ class Region(BaseModel):
     outline_rgb: list[int] | None = None      # 원문 외곽선 색 (있을 때)
     color_fix: list[int] | None = None        # Claude 검수가 원본을 보고 정한 글자 색. 있으면 측정값보다 우선
     outline_fix: list[int] | None = None      # 같은 검수의 외곽선 색(없으면 글자 색의 반대 밝기)
+    lettering: str | None = None              # 'svg' 면 Pillow 대신 Claude 가 SVG 로 그린다(손글씨 외침·효과음, lettering.py)
     needs_review: bool = False                # 원문이 불명확하거나 번역 모델이 뜻을 못 잡음 → 원본 유지
     body_box: list[int] | None = None         # 말풍선 안쪽에 실제로 글자가 들어가는 사각형 (픽셀 측정값)
     target_box: list[int] | None = None       # 글자를 넣을 영역 (말풍선 넓히기 등으로 조정된 값)
@@ -69,6 +70,7 @@ class Page(BaseModel):
     models: dict[str, str] = Field(default_factory=dict)
     warnings: list[str] = Field(default_factory=list)
     review: dict | None = None                # Claude 검수 결과: 고친 번역(전·후·이유), 문제, 토큰·비용
+    lettering: dict | None = None             # 손글씨 식자 SVG 와 그 대상 서명(같으면 다시 그릴 때 Claude 를 안 부른다)
     layout: list | None = Field(default=None, exclude=True)   # 분할 모델 결과(layout/<이름>.json 에 따로 둔다)
     timing: dict[str, float] = Field(default_factory=dict, exclude=True)   # 단계별 소요(로그 출력용, 저장하지 않음)
 

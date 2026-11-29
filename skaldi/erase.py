@@ -833,6 +833,8 @@ class Eraser:
                     page.warnings.append(f"기울기 측정 실패 (id={r.id}): {ex}")
 
         for r in page.regions:
+            if r.lettering:
+                continue                            # 손글씨 식자 영역은 검수가 정한 모양·색을 그대로 둔다
             r.body_box, r.target_box, r.widened = None, None, False
             r.text_rgb, r.outline_rgb, r.weight, r.weight_ratio = None, None, "regular", None
             if not r.render or r.erase == "none":
@@ -842,6 +844,8 @@ class Eraser:
                     measure_text_style(img, r, self.cfg.render.bold_stroke_ratio)
                 except Exception as ex:  # noqa: BLE001
                     page.warnings.append(f"스타일 측정 실패 (id={r.id}): {ex}")
+            if self.cfg.render.match_color and id(r) not in col_colors:
+                _columns_color(img, r)
             if id(r) in col_colors:
                 fill, halo, ncols = col_colors[id(r)]
                 # 여러 열이 일정한 간격으로 늘어선 글, 글자마다 흰 외곽선을 두른 글은 조판한 인쇄체다.
@@ -1547,6 +1551,34 @@ def _text_box(r: Region, ratio: float) -> list[int]:
 def _bubble_inner_box(r: Region, ratio: float, page_w: int, page_h: int) -> list[int]:
     box = _text_box(r, ratio)
     return [max(0, box[0]), max(0, box[1]), min(page_w, box[2]), min(page_h, box[3])]
+
+
+def columns_say_dark_on_white(img: np.ndarray, box: list[int]) -> bool | None:
+    """세로 글자 열로 잰 색이 '검은 글자에 흰 테두리' 인가. 잴 수 없으면 None.
+
+    열 측정은 글자 크기 조각만 골라 색을 재므로, 흰 테두리를 두른 굵은 글씨에서 획 측정(measure_text_style)보다
+    믿을 만하다(nashio 3권 27쪽: 획 측정은 흰색·연주황으로 잡았고 열 측정은 검정 글자·흰 둘레)."""
+    if not is_vertical_block(box):
+        return None
+    x1, y1, x2, y2 = (int(v) for v in box)
+    cols, _ = find_columns(img[y1:y2, x1:x2])
+    if not any(c.n >= 3 for c in cols):
+        return None
+    fill, halo = dominant_colors(cols)
+    lum = lambda c: 0.299 * c[0] + 0.587 * c[1] + 0.114 * c[2]  # noqa: E731
+    chroma = max(fill) - min(fill)
+    if chroma > 40:
+        return None                                 # 유채색 글자는 따로 판단하지 않는다
+    return lum(fill) < 90 and halo is not None and lum(halo) > 200
+
+
+def _columns_color(img: np.ndarray, r: Region) -> None:
+    """열 측정이 검은 글자·흰 테두리라고 분명히 말하면 획 측정 결과를 그것으로 바로잡는다."""
+    try:
+        if columns_say_dark_on_white(img, r.box):
+            r.text_rgb, r.outline_rgb = [0, 0, 0], [255, 255, 255]
+    except Exception:  # noqa: BLE001
+        pass
 
 
 def region_target_box(r: Region, cfg: Config, page_w: int, page_h: int) -> list[int]:

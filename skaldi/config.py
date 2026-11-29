@@ -210,6 +210,15 @@ class ReviewCfg(BaseModel):
     effort: str = ""                    # low | medium | high. 빈 값이면 CLI 기본. 낮추면 생각 토큰이 줄어 싸고 빠르다
     apply_fixes: bool = True            # 고친 번역을 반영해 다시 그린다. false 면 JSON(review)·로그에만 남긴다
     check_colors: bool = True           # 글자·외곽선 색이 원본과 눈에 띄게 다르면 원본 색으로 고친다
+    extras: bool = True                 # 효과음·신음 손글씨 변환(GUI '효과음·신음 손글씨 변환', CLI --sfx). 켜면 원본으로 남긴
+                                        # 영역(효과음·판독 불일치)과 분할 모델이 잡은 놓친 글자까지 검수해 번역할 외침·신음은
+                                        # 말랑한 손글씨로 그린다(lettering.py). 끄면 대사·나레이션만 검수한다
+    find_missed: bool = True            # 어느 상자에도 안 든 글자를 Claude 가 찾아 보탠다
+    letter_rounds: int = 2              # 손글씨 SVG 를 그린 뒤 보여 주고 고치게 하는 횟수(1 이면 한 번 그리고 끝).
+                                        # 한 번만 그리면 남은 원문 획 위에 겹쳐 그려 읽기 어려운 곳이 있었다(nashio 20쪽)
+    letter_lama_size: int = 1024        # 손글씨로 다시 그릴 자리를 지울 때 페이지 긴 변
+    letter_reference: str = "refs/lettering_ref.webp"   # 따라 할 식자 예시 그림(없으면 안 보낸다). 마음에 드는 한국어판
+                                        # 효과음 식자 페이지를 넣어 두면 그 느낌을 따른다
     image_long_side: int = 1568         # 보내는 이미지 긴 변(px). 줄이면 입력 토큰이 준다
     workers: int = 3                    # 동시에 검수할 장 수(GPU 를 안 쓰므로 여러 장을 함께 보낸다)
     timeout: int = 300                  # 한 장 제한 시간(초)

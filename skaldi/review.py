@@ -8,7 +8,12 @@
 机の를 初の로 읽어 생긴 오역 등 6곳). 덜 지운 자국·얼룩은 고칠 수 없어 경고로만 남긴다.
 
 토큰·비용은 llm.TOKENS 에 'Claude 검수' 단계로 기록한다. total_cost_usd 는 API 정가 기준 값이라 구독으로
-쓰면 실제로 빠져나가는 돈이 아니라 사용 한도를 가늠하는 값이다."""
+쓰면 실제로 빠져나가는 돈이 아니라 사용 한도를 가늠하는 값이다.
+
+글자는 되도록 다 잡아 검수한다(review.extras). 그리는 영역뿐 아니라 원본으로 남긴 영역(효과음·판독 불일치),
+분할 모델이 잡았지만 탐지기가 놓친 글자·효과음 덩어리(add_layout_candidates)까지 번호 붙인 상자 그림과 함께 보내
+번역할 외침·신음·기합인지, 원본으로 둘 효과음인지 가리게 하고, 상자 밖에 남은 글자도 찾게 한다(review.find_missed).
+번역하기로 한 것은 손글씨 느낌을 살려 Claude 가 SVG 로 그린다(lettering.py)."""
 from __future__ import annotations
 
 import base64
@@ -42,6 +47,16 @@ _SCHEMA = {
         "colors": {"type": "array", "items": {"type": "object", "properties": {
             "id": {"type": "integer"}, "fill": {"type": "string"}, "outline": {"type": ["string", "null"]},
             "why": {"type": "string"}}, "required": ["id", "fill"]}},
+        "extras": {"type": "array", "items": {"type": "object", "properties": {
+            "id": {"type": "integer"}, "action": {"type": "string", "enum": ["translate", "keep", "not_text"]},
+            "ja": {"type": "string"}, "ko": {"type": "string"}, "style": {"type": "string", "enum": ["hand", "bold", "plain"]},
+            "fill": {"type": "string"}, "outline": {"type": ["string", "null"]}, "why": {"type": "string"}},
+            "required": ["id", "action"]}},
+        "missed": {"type": "array", "items": {"type": "object", "properties": {
+            "box": {"type": "array", "items": {"type": "integer"}, "minItems": 4, "maxItems": 4},
+            "ja": {"type": "string"}, "ko": {"type": "string"}, "style": {"type": "string", "enum": ["hand", "bold", "plain"]},
+            "fill": {"type": "string"}, "outline": {"type": ["string", "null"]}},
+            "required": ["box", "ja", "ko"]}},
     },
     "required": ["fixes", "issues", "colors"],
 }
@@ -54,12 +69,28 @@ _PROMPT = """일본 만화 한 페이지의 {target} 번역 결과를 검수한�
 2) 깔끔함(issues): 번역 페이지에서 덜 지워진 원문 글자, 얼룩·번짐, 글자 겹침·잘림, 그림(얼굴 등)을 가린 글,
    지나치게 작거나 큰 글자를 짧게 적는다. 해당 쌍이 있으면 id, 없으면 null. where 는 페이지 안 대략 위치.
 3) 글자 색(colors): 번역문의 글자 색이나 외곽선 색이 원본 그 자리 글자와 눈에 띄게 다를 때만(예: 원본은 분홍 글자인데
-   검정으로 그림, 원본은 흰 글자에 검은 외곽선인데 검정 글자로 그림) 원본 색을 적는다. fill 은 글자 채움 색,
-   outline 은 외곽선 색(외곽선이 없으면 null). 둘 다 #RRGGBB. 비슷하면 넣지 않는다.
+   검정으로 그림, 원본은 흰 글자에 검은 외곽선인데 검정 글자로 그림) 원본 색을 적는다. fill 은 원본 글자 획(속)의 색,
+   outline 은 원본 글자를 둘러싼 테두리 색(없으면 null). 둘 다 #RRGGBB. 예: 원본이 검은 글자에 흰 테두리면
+   fill #000000, outline #FFFFFF. why 에는 '원본은 ○ 글자에 ○ 테두리' 처럼 쓴다. 비슷하면 넣지 않는다.
 문제가 없으면 빈 배열로 답한다.
 
-원문·번역 쌍(id 는 영역 번호):
-{pairs}"""
+원문·번역 쌍(id 는 영역 번호, 그리는 영역):
+{pairs}
+{extra_part}"""
+
+_EXTRA_PART = """
+셋째 이미지는 원본에 영역 번호를 붙인 상자를 그린 것이다(빨강: 그리는 영역, 파랑: 지금은 원본으로 남긴 영역·후보).
+4) 원본 유지·후보 영역(extras): 아래 영역마다 하나씩 답한다. 원문(ja)이 비었거나 틀렸으면 원본 이미지에서 읽어 ja 에 적는다.
+   - translate: 읽는 사람이 뜻을 알아야 하는 글 — 대사·혼잣말·외침(きたッ→왔다, くるッ→온다)·의미 있는 신음·기합·짧은 말.
+     효과음 칸으로 분류됐어도 사람이 내는 말이면 translate 다. ko 는 소리를 옮기지 말고 뜻으로, 원문처럼 짧게(♡ 등 기호는 살린다).
+   - keep: 그림과 엉킨 큰 의성어·의태어(쿵, 철썩, ずぷ, ドプ 같은 소리), 뜻 없는 숨소리, 지우면 그림이 크게 상하는 글.
+   - not_text: 글자가 아닌 것(그림 조각)을 잘못 잡은 상자.
+   style 은 원문 글자 모양: hand(손글씨·붓글씨·말랑한 효과음 글씨) | bold(굵은 인쇄체 외침) | plain(보통 인쇄체).
+   fill·outline 은 원문 글자 채움·테두리 색(#RRGGBB). 원문 글자에 테두리가 없으면 outline 은 반드시 null 이다.
+{extras}
+5) 놓친 글자(missed): 번호 상자 어디에도 들지 않은 일본어 글자(대사·외침·짧은 말)가 원본에 보이면 적는다. box 는 원래 크기
+   좌표 [x1,y1,x2,y2](이미지는 {scale:.2f} 배로 줄여 보냈다), ja·ko·style·fill·outline 은 위와 같다. 작가 서명·쪽번호·
+   그림 속 배경 글씨처럼 번역할 필요 없는 것은 넣지 않는다."""
 
 
 @dataclass
@@ -67,6 +98,8 @@ class ReviewResult:
     fixes: list[dict[str, Any]] = field(default_factory=list)
     issues: list[dict[str, Any]] = field(default_factory=list)
     colors: list[dict[str, Any]] = field(default_factory=list)
+    extras: list[dict[str, Any]] = field(default_factory=list)
+    missed: list[dict[str, Any]] = field(default_factory=list)
     error: str = ""
     usage: dict[str, Any] = field(default_factory=dict)
 
@@ -92,6 +125,41 @@ def _limits(stdout: str) -> dict[str, Any] | None:
                     out[k + "_resets"] = win[k].get("resetsAt")
             return out
     return None
+
+
+_DARK_WORDS = ("검은 글자", "검정 글자", "검은색 글자", "까만 글자", "검은 글씨", "검정 글씨")
+_LIGHT_WORDS = ("흰 글자", "흰색 글자", "하얀 글자", "흰 글씨", "하얀 글씨")
+
+
+def _check_colors(fill: list[int] | None, outline: list[int] | None, why: str
+                  ) -> tuple[list[int] | None, list[int] | None]:
+    """fill·outline 이 이유 문장과 거꾸로면 바꾼다. 이유에는 '원본은 검은 글자에 흰 외곽선'이라 써 놓고 fill 에 흰색을
+    넣는 일이 있었다(nashio 27쪽 두 번째 검수: 다섯 곳 모두). 이유가 없으면 그대로 둔다."""
+    if not fill:
+        return fill, outline
+    lum = 0.299 * fill[0] + 0.587 * fill[1] + 0.114 * fill[2]
+    dark = any(w in why for w in _DARK_WORDS)
+    light = any(w in why for w in _LIGHT_WORDS)
+    if dark and not light and lum > 160 and outline:
+        return outline, fill
+    if light and not dark and lum < 90 and outline:
+        return outline, fill
+    return fill, outline
+
+
+def _colors_plausible(img, box: list[int], fill: list[int]) -> bool:
+    """Claude 가 낸 글자 색이 세로 열 측정과 맞는가. 열 측정이 '검은 글자·흰 테두리' 라고 분명히 말하는데 밝은 글자를
+    내면 버린다(nashio 27쪽 세 번째 검수: 원본 검은 글자를 흰 글자라고 했다). 잴 수 없으면 믿는다."""
+    from .erase import columns_say_dark_on_white
+
+    try:
+        dark = columns_say_dark_on_white(img, box)
+    except Exception:  # noqa: BLE001
+        return True
+    lum = 0.299 * fill[0] + 0.587 * fill[1] + 0.114 * fill[2]
+    if dark is True and lum > 128:
+        return False
+    return True
 
 
 def _hex(s: Any) -> list[int] | None:
@@ -132,7 +200,77 @@ def _image_block(path: Path | Image.Image, long_side: int) -> dict[str, Any]:
 
 def _pairs(page: Page) -> list[dict[str, Any]]:
     return [{"id": r.id, "ja": r.text_ja, "ko": r.text_ko}
-            for r in page.ordered() if r.render and r.text_ko.strip()]
+            for r in page.ordered() if r.render and r.text_ko.strip() and not r.lettering]
+
+
+def _extras(page: Page) -> list[dict[str, Any]]:
+    """원본으로 남긴 영역·분할 모델 후보·손글씨로 그린 영역. 왜 원본으로 남았는지도 함께 준다."""
+    out = []
+    for r in page.ordered():
+        if r.render and r.text_ko.strip() and not r.lettering:
+            continue
+        why = ("손글씨로 그림" if r.lettering else r.notes or r.category)
+        out.append({"id": r.id, "ja": r.text_ja, "ko": r.text_ko, "now": why[:40]})
+    return out
+
+
+SFX_CLS = ("onomatopoeia", "sfx")              # 분할 모델(koharu)의 효과음 칸 이름은 onomatopoeia
+
+
+def add_layout_candidates(page: Page, min_area: float = 0.0004, limit: int = 30) -> int:
+    """분할 모델이 글자·효과음으로 잡았지만 어느 영역과도 거의 겹치지 않는 덩어리를 원본 유지 후보 영역으로 넣는다.
+
+    탐지기는 손글씨 외침·효과음을 자주 통째로 놓친다(nashio 3권 27쪽 왼쪽 위 「くる」). 후보는 render=False 로만
+    넣고, 번역할지는 Claude 가 정한다. 넣은 개수를 돌려준다."""
+    from .page import Region
+
+    items = page.layout or []
+    area = page.width * page.height
+    have = [r.box for r in page.regions]
+    nid = max((r.id for r in page.regions), default=-1) + 1
+    added = 0
+    for it in sorted(items, key=lambda it: -float(it.get("conf", 0))):
+        cls = it.get("cls")
+        if (cls != "text" and cls not in SFX_CLS) or added >= limit or float(it.get("conf", 0)) < 0.3:
+            continue
+        x1, y1, x2, y2 = (int(v) for v in it["box"])
+        a = max(1, (x2 - x1) * (y2 - y1))
+        # 효과음 칸은 여러 효과음을 한데 묶은 큰 상자(페이지 절반)도 낮은 확신도로 내놓는다 — 그런 것은 뺀다
+        if a < min_area * area or a > 0.06 * area:
+            continue
+        cover = max((max(0, min(x2, b[2]) - max(x1, b[0])) * max(0, min(y2, b[3]) - max(y1, b[1])) for b in have),
+                    default=0)
+        if cover >= 0.3 * a:
+            continue
+        page.regions.append(Region(id=nid, kind="free_text", box=[x1, y1, x2, y2], render=False, erase="none",
+                                   category="sfx" if cls in SFX_CLS else "unknown",
+                                   notes=f"분할 모델 후보({'효과음' if cls in SFX_CLS else '글자'})"))
+        have.append([x1, y1, x2, y2])
+        nid += 1
+        added += 1
+    return added
+
+
+def boxes_image(image: Image.Image, page: Page) -> Image.Image:
+    """원본에 영역 번호 상자를 그린 그림. 빨강은 그리는 영역, 파랑은 원본 유지·후보 영역."""
+    from PIL import ImageDraw, ImageFont
+
+    im = image.convert("RGB").copy()
+    d = ImageDraw.Draw(im)
+    size = max(18, page.width // 60)
+    try:
+        f = ImageFont.truetype(str(Path(__file__).resolve().parent.parent / "fonts" / "NanumSquareRoundEB.ttf"), size)
+    except Exception:  # noqa: BLE001
+        f = ImageFont.load_default()
+    for r in page.regions:
+        drawn = r.render and r.text_ko.strip() and not r.lettering
+        c = (230, 30, 30) if drawn else (30, 90, 240)
+        d.rectangle(r.box, outline=c, width=max(3, page.width // 500))
+        tx, ty = r.box[0], max(0, r.box[1] - size - 4)
+        tw = d.textlength(f"#{r.id}", font=f)
+        d.rectangle([tx, ty, tx + tw + 8, ty + size + 4], fill=c)
+        d.text((tx + 4, ty + 1), f"#{r.id}", font=f, fill=(255, 255, 255))
+    return im
 
 
 def _result_event(stdout: str) -> dict[str, Any] | None:
@@ -211,21 +349,34 @@ def review_page(cfg: Config, page: Page, original: Path, rendered: Path) -> Revi
     """한 장을 검수한다. 실패하거나 거절하면 error 에 이유를 담아 돌려준다(번역은 그대로 둔다)."""
     rc = cfg.review
     pairs = _pairs(page)
-    if not pairs:
+    extras = _extras(page) if rc.extras else []
+    find_missed = rc.extras and rc.find_missed          # 놓친 글자 찾기도 효과음·외침 변환을 켰을 때만
+    if not pairs and not extras and not find_missed:
         return ReviewResult()
-    text = _PROMPT.format(target=cfg.translate.target_lang, pairs=json.dumps(pairs, ensure_ascii=False))
-    content = [_image_block(original, rc.image_long_side), _image_block(rendered, rc.image_long_side),
-               {"type": "text", "text": text}]
+    orig_img = Image.open(original).convert("RGB")
+    scale = min(1.0, rc.image_long_side / max(orig_img.size))
+    extra_part = ""
+    if rc.extras:
+        extra_part = _EXTRA_PART.format(extras=json.dumps(extras, ensure_ascii=False) if extras else "(없음)",
+                                        scale=scale)
+    text = _PROMPT.format(target=cfg.translate.target_lang, pairs=json.dumps(pairs, ensure_ascii=False),
+                          extra_part=extra_part)
+    content = [_image_block(orig_img, rc.image_long_side), _image_block(rendered, rc.image_long_side)]
+    if extra_part:
+        content.append(_image_block(boxes_image(orig_img, page), rc.image_long_side))
+    content.append({"type": "text", "text": text})
     data, usage, err = call_claude(cfg, content, _SCHEMA, model=rc.model, effort=rc.effort, timeout=rc.timeout,
                                    page=Path(page.source).name, stage=STAGE)
     if err:
         return ReviewResult(error=err, usage=usage)
     return ReviewResult(fixes=[f for f in data.get("fixes") or [] if isinstance(f, dict)],
                         issues=[i for i in data.get("issues") or [] if isinstance(i, dict)],
-                        colors=[c for c in data.get("colors") or [] if isinstance(c, dict)], usage=usage)
+                        colors=[c for c in data.get("colors") or [] if isinstance(c, dict)],
+                        extras=[e for e in data.get("extras") or [] if isinstance(e, dict)],
+                        missed=[m for m in data.get("missed") or [] if isinstance(m, dict)], usage=usage)
 
 
-def apply_review(cfg: Config, page: Page, res: ReviewResult) -> int:
+def apply_review(cfg: Config, page: Page, res: ReviewResult, original: Path | None = None) -> int:
     """검수 결과를 page 에 반영한다. 고친 영역 수를 돌려준다.
 
     고친 번역은 apply_fixes 일 때만 text_ko 에 넣고, 원래 번역은 page.review 에 남겨 되돌릴 수 있게 한다.
@@ -242,6 +393,11 @@ def apply_review(cfg: Config, page: Page, res: ReviewResult) -> int:
             r.text_ko = new
         applied.append(rec)
     colored = []
+    orig_arr = None
+    if original is not None:
+        import numpy as np
+
+        orig_arr = np.asarray(Image.open(original).convert("RGB"))
     if cfg.review.check_colors:
         for c in res.colors:
             r = by_id.get(c.get("id"))
@@ -249,12 +405,19 @@ def apply_review(cfg: Config, page: Page, res: ReviewResult) -> int:
             if r is None or not r.render or fill is None:
                 continue
             outline = _hex(c.get("outline"))
+            fill, outline = _check_colors(fill, outline, str(c.get("why") or ""))
+            if r.color_fix and r.color_fix != fill:
+                continue                            # 앞 검수에서 정한 색은 다시 검수해도 뒤집지 않는다
+            if orig_arr is not None and not _colors_plausible(orig_arr, r.box, fill):
+                page.warnings.append(f"검수: 글자 색 제안을 열 측정과 어긋나 버림 (id={r.id})")
+                continue
             colored.append({"id": r.id, "fill": fill, "outline": outline, "why": str(c.get("why") or ""),
                             "before": [r.text_rgb, r.outline_rgb, r.text_color]})
             if cfg.review.apply_fixes:
                 r.color_fix, r.outline_fix = fill, outline
+    lettered, dropped = _apply_extras(cfg, page, res, orig_arr)
     page.warnings = [w for w in page.warnings if not w.startswith("검수")]     # 다시 검수하면 옛 경고는 지운다
-    page.review = {"colors": colored, "fixes": applied, "issues": res.issues, "error": res.error, "usage": res.usage,
+    page.review = {"colors": colored, "fixes": applied, "lettered": lettered, "dropped": dropped, "issues": res.issues, "error": res.error, "usage": res.usage,
                    "applied": cfg.review.apply_fixes}
     if res.error:
         page.warnings.append(f"검수 실패: {res.error}")
@@ -262,7 +425,79 @@ def apply_review(cfg: Config, page: Page, res: ReviewResult) -> int:
         rid = i.get("id")
         page.warnings.append(f"검수: {i.get('what', '')}" + (f" (id={rid})" if rid is not None else "")
                              + (f" — {i['where']}" if i.get("where") else ""))
-    return (len(applied) + len(colored)) if cfg.review.apply_fixes else 0
+    return (len(applied) + len(colored) + len(lettered)) if cfg.review.apply_fixes else 0
+
+
+_STYLE = {"hand": ("hand", "regular"), "bold": ("gothic", "bold"), "plain": ("gothic", "regular")}
+
+
+def _extra_colors(orig_arr, box: list[int], fill: list[int] | None, outline: list[int] | None
+                  ) -> tuple[list[int] | None, list[int] | None]:
+    """손글씨로 그릴 영역의 색도 세로 열 측정과 맞춰 본다. 열 측정이 '검은 글자·흰 테두리' 라는데 밝은 글자를 내면
+    검정 글자·흰 테두리로 바로잡는다(nashio 27쪽 くるッ 를 흰 글자·검은 테두리로 냈다)."""
+    if orig_arr is None or fill is None:
+        return fill, outline
+    from .erase import columns_say_dark_on_white
+
+    try:
+        dark = columns_say_dark_on_white(orig_arr, box)
+    except Exception:  # noqa: BLE001
+        return fill, outline
+    if dark is True and 0.299 * fill[0] + 0.587 * fill[1] + 0.114 * fill[2] > 128:
+        return [0, 0, 0], [255, 255, 255]
+    return fill, outline
+
+
+def _apply_extras(cfg: Config, page: Page, res: ReviewResult, orig_arr=None) -> tuple[list[dict], list[int]]:
+    """원본 유지·후보 영역 판정과 놓친 글자를 반영한다. (손글씨로 그릴 영역 기록, 버린 후보 id).
+
+    번역하기로 한 것은 lettering='svg' 로 표시해 Pillow 대신 lettering.py 가 지우고 그린다(지우기도 거기서 한다 —
+    erase='none' 이라 본 지우기 단계는 건드리지 않는다). 후보 영역 중 번역하지 않는 것은 JSON 을 어지럽히지 않게 뺀다."""
+    from .page import Region
+
+    by_id = {r.id: r for r in page.regions}
+    lettered: list[dict] = []
+    if not cfg.review.apply_fixes:
+        return lettered, []
+    decided: set[int] = set()
+    for e in res.extras:
+        r = by_id.get(e.get("id"))
+        if r is None:
+            continue
+        decided.add(r.id)
+        ko = normalize_ko(str(e.get("ko") or "")).strip()
+        if e.get("ja") and not r.text_ja:
+            r.text_ja = str(e["ja"])
+        if e.get("action") == "translate" and ko:
+            r.text_ko, r.render, r.erase, r.lettering = ko, True, "none", "svg"
+            r.needs_review = False
+            r.category = "dialogue"
+            r.style, r.weight = _STYLE.get(str(e.get("style")), _STYLE["hand"])
+            r.color_fix, r.outline_fix = _extra_colors(orig_arr, r.box, *_check_colors(
+                _hex(e.get("fill")), _hex(e.get("outline")), str(e.get("why") or "")))
+            lettered.append({"id": r.id, "ja": r.text_ja, "ko": ko, "style": r.style, "why": str(e.get("why") or "")})
+        # 예전 검수에서 손글씨로 그리기로 한 것은 이번에 keep 이라 해도 그대로 둔다(같은 장을 다시 검수할 때마다
+        # 판정이 오락가락했다 — nashio 20쪽). 빼려면 JSON 에서 lettering 을 지운다
+    dropped = [r.id for r in page.regions
+               if r.notes.startswith("분할 모델 후보") and not r.lettering]
+    page.regions = [r for r in page.regions if r.id not in set(dropped)]
+    if cfg.review.extras and cfg.review.find_missed:
+        sc = 1.0                                   # 좌표는 원래 크기로 받는다
+        nid = max((r.id for r in page.regions), default=-1) + 1
+        for m in res.missed:
+            box = [int(v * sc) for v in (m.get("box") or [])][:4]
+            ko = normalize_ko(str(m.get("ko") or "")).strip()
+            if len(box) != 4 or not ko or box[2] <= box[0] or box[3] <= box[1]:
+                continue
+            box = [max(0, box[0]), max(0, box[1]), min(page.width, box[2]), min(page.height, box[3])]
+            st, wt = _STYLE.get(str(m.get("style")), _STYLE["hand"])
+            mf, mo = _extra_colors(orig_arr, box, _hex(m.get("fill")), _hex(m.get("outline")))
+            page.regions.append(Region(id=nid, kind="free_text", box=box, text_ja=str(m.get("ja") or ""),
+                                       text_ko=ko, render=True, erase="none", category="dialogue", style=st, weight=wt,
+                                       lettering="svg", color_fix=mf, outline_fix=mo, notes="Claude 가 찾은 글자"))
+            lettered.append({"id": nid, "ja": str(m.get("ja") or ""), "ko": ko, "style": st, "why": "놓친 글자"})
+            nid += 1
+    return lettered, dropped
 
 
 def usage_line(u: dict[str, Any], label: str = "Claude 검수") -> str:
