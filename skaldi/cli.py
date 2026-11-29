@@ -87,6 +87,11 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--match-font", action=argparse.BooleanOptionalAction, default=None,
                     help="원문 글꼴 계열·굵기를 따라간다 (--no-match-font 면 모두 기본 고딕 한 가지). "
                          "주지 않으면 설정 파일의 render.match_font")
+    ap.add_argument("--review", action=argparse.BooleanOptionalAction, default=None,
+                    help="그린 뒤 Claude CLI(claude -p)로 장마다 번역·깔끔함을 검수하고 고친 번역으로 다시 그린다. "
+                         "장마다·작업 끝에 Claude 토큰과 금액(API 정가 기준)을 찍는다. 주지 않으면 설정 파일의 review.enabled")
+    ap.add_argument("--review-model", default=None,
+                    help="검수에 쓸 Claude 모델 (sonnet | opus | haiku). 주지 않으면 review.model")
     ap.add_argument("--export-only", action="store_true",
                     help="모델을 돌리지 않고, 이미 처리된 작업 폴더에서 결과만 내보낸다")
     args = ap.parse_args(argv)
@@ -100,6 +105,10 @@ def main(argv: list[str] | None = None) -> int:
         cfg.set_free_horizontal(args.free_horizontal)
     if args.match_font is not None:
         cfg.set_match_font(args.match_font)
+    if args.review is not None:
+        cfg.review.enabled = args.review
+    if args.review_model:
+        cfg.review.model = args.review_model
     # --files 로 장을 직접 고른 사람은 그 장을 처리하려는 것이다. 표지를 골랐는데 말없이
     # 건너뛰면 당황스러우므로 앞장 판정을 끈다.
     if args.no_skip_front or args.files:

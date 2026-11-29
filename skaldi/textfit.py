@@ -76,6 +76,29 @@ def text_width(text: str, font_path: str, size: int, fallback: str | None = None
                for t, p in split_runs(text, font_path, fallback))
 
 
+# 줄 머리에 오면 어색한 닫는 문장부호. 줄 끝에서는 폭을 조금 넘겨도 되게 매단다(일본 식자의 '부라사게')
+CLOSE_PUNCT = frozenset(".,!?…‥~～♪♥♡❤、。」』)）]】〉》\"'”’")
+_CLOSE_STR = "".join(CLOSE_PUNCT)
+HANG_EM = 1.2       # 줄 끝에 매달 수 있는 문장부호 폭(글자 크기 배)
+
+
+def is_punct(s: str) -> bool:
+    return bool(s) and all(c in CLOSE_PUNCT for c in s)
+
+
+def fit_width(line: str, font_path: str, size: int, fallback: str | None = None) -> float:
+    """줄이 자리에 드는지 볼 때의 폭. 줄 끝 문장부호는 HANG_EM 까지 폭에서 빼 준다.
+
+    '난처하네요...' 가 폭을 조금 넘는다고 '...' 만 다음 줄로 떨어지던 것(test 011쪽)을 막는다.
+    줄은 전체 폭 기준으로 가운데 놓이므로 실제로는 양쪽으로 반씩 삐져나온다."""
+    w = text_width(line, font_path, size, fallback)
+    tail = len(line) - len(line.rstrip(_CLOSE_STR))
+    if tail <= 0 or tail == len(line):
+        return w
+    hang = text_width(line[-tail:], font_path, size, fallback)
+    return w - min(hang, HANG_EM * size)
+
+
 # 어절 안에서 끊어도 어색하지 않은 지점: 조사(한테/에게/에서/으로/부터/까지/이/가/은/는/을/를/의/도/만/와/과/로/에)
 # 와 '하-' 계열 용언(배설|하는, 준비|해줘) 앞·뒤. 완벽한 형태소 분석은 아니지만 좁은 말풍선에서
 # "마마한/테" 대신 "마마한테 / 배설 / 하는 거"처럼 끊는다.
@@ -91,11 +114,19 @@ def soft_break_points(word: str) -> list[int]:
     n = len(word)
     for i in range(2, n - 1):
         rest = word[i:]
+        # 앞 글자부터 시작하는 더 긴 조사가 있으면 그 가운데다('것만으|로는' ← 으로)
+        if any(len(pt) >= 2 and word[i - 1:].startswith(pt) for pt in _PARTICLES):
+            continue
         for pt in _PARTICLES:
             if rest.startswith(pt):
+                # 단어 끝 한 글자 조사·어미만 떼어 내리지 않는다('괜찮으실까|요?' → '요?' 만 한 줄)
+                if len(pt) == 1 and is_punct(rest[1:].rstrip()) or rest == pt:
+                    break
                 pts.add(i)                              # 조사 앞
-                if n - (i + len(pt)) >= 2:
-                    pts.add(i + len(pt))                # 조사 뒤 (마마한테|배설)
+                # 조사 뒤 (마마한테|배설). 한 글자 조사 뒤는 대개 어미가 이어져서 끊지 않는다
+                # ('부류들이|니까' 의 이는 서술격, '쪽에|서도' 의 에는 '에서' 의 앞 글자)
+                if len(pt) >= 2 and n - (i + len(pt)) >= 2:
+                    pts.add(i + len(pt))
                 break
         for vh in _VERB_HEADS:
             if rest.startswith(vh):
@@ -123,14 +154,15 @@ def wrap(text: str, font_path: str, size: int, max_w: int, allow_char_break: boo
          fallback: str | None = None) -> list[str] | None:
     """띄어쓰기 단위로 줄을 나눈다. 한 단어가 폭을 넘으면 조사·어미 단위 소프트 브레이크를 먼저 시도하고,
     그래도 안 되면 allow_char_break 일 때만 글자 단위로 자르고, 아니면 None(이 크기로는 못 맞춤)."""
-    tl = lambda t: text_width(t, font_path, size, fallback)  # noqa: E731
+    tl = lambda t: fit_width(t, font_path, size, fallback)  # noqa: E731
     lines: list[str] = []
     for para in text.replace("\r", "").split("\n"):
         words = [w for w in para.split(" ") if w]
         cur = ""
         for w in words:
             cand = (cur + " " + w) if cur else w
-            if tl(cand) <= max_w:
+            # 문장부호만인 단어('...', '!?')는 줄 머리로 보내지 않고 앞줄 끝에 매단다
+            if tl(cand) <= max_w or (cur and is_punct(w)):
                 cur = cand
                 continue
             if cur:
@@ -148,8 +180,17 @@ def wrap(text: str, font_path: str, size: int, max_w: int, allow_char_break: boo
                     cut = len(cur)
                     while cut > 1 and tl(cur[:cut]) > max_w:
                         cut -= 1
+                    # 한 글자만 다음 줄로 넘기지 않는다('하네요' 가 '하네 / 요' 가 되지 않게)
+                    # 뒤에 붙은 문장부호는 글자로 세지 않는다('괜찮으실까 / 요?' 도 한 글자 넘김이다)
+                    if len(cur[cut:].rstrip(_CLOSE_STR)) == 1 and cut > 2:
+                        cut -= 1
+                    # 다음 줄이 문장부호로 시작하면 그 문장부호를 이 줄 끝에 붙인다(매달기)
+                    while cut < len(cur) and cur[cut] in CLOSE_PUNCT:
+                        cut += 1
                     lines.append(cur[:cut])
                     cur = cur[cut:]
+                    if not cur:
+                        break
         if cur:
             lines.append(cur)
     return lines or [""]
@@ -158,7 +199,7 @@ def wrap(text: str, font_path: str, size: int, max_w: int, allow_char_break: boo
 def _fits(lines: list[str], font_path: str, size: int, box_w: int, box_h: int,
           spacing: float, fallback: str | None) -> bool:
     return int(size * spacing) * len(lines) <= box_h and all(
-        text_width(l, font_path, size, fallback) <= box_w for l in lines)
+        fit_width(l, font_path, size, fallback) <= box_w for l in lines)
 
 
 # 원문 글자 수와 상자 넓이에서 글자 크기를 되짚을 때 쓰는 계수. CJK 글자는 정사각형에 가까워
@@ -183,11 +224,14 @@ def source_font_size(text_ja: str, box_w: int, box_h: int, k: float = SRC_FONT_K
 
 
 def fit_text(text: str, font_path: str, box_w: int, box_h: int, base: int, minimum: int,
-             spacing: float, fallback: str | None = None) -> tuple[int, list[str], bool]:
+             spacing: float, fallback: str | None = None,
+             word_minimum: int | None = None) -> tuple[int, list[str], bool]:
     """base 이하에서 박스에 들어가는 가장 큰 크기를 이진탐색으로 찾고, 줄 길이를 고르게 나눈다.
 
     예전에는 base 에서 약 8%씩(size // 12) 계단식으로 줄여 최대 8% 가까이 작게 그릴 수 있었다.
-    단어 중간 끊기는 최소 크기에서도 안 들어갈 때만 허용한다. 돌려주는 값: (크기, 줄 목록, overflow)"""
+    단어 중간 끊기는 최소 크기에서도 안 들어갈 때만 허용한다. word_minimum 을 주면 끊기 전에 그 크기까지는
+    단어 단위로 더 줄여 본다 — 원문 크기 하한(min_src_ratio 0.8) 때문에 '것만으 / 로는' 처럼 단어 중간에서
+    끊긴 곳이 늘었는데, 조금 작아지는 편이 단어가 끊기는 것보다 읽기 편하다. 돌려주는 값: (크기, 줄 목록, overflow)"""
     minimum = min(minimum, base)
 
     def attempt(size: int) -> list[str] | None:
@@ -210,6 +254,16 @@ def fit_text(text: str, font_path: str, box_w: int, box_h: int, base: int, minim
             best = lo
         lines = attempt(best) or [text]
         return best, balance_lines(text, lines, font_path, best, box_w, fallback), False
+    if word_minimum is not None and word_minimum < minimum and attempt(word_minimum) is not None:
+        lo, hi = word_minimum, minimum                  # lo 는 단어 단위로 들어가고 hi 는 안 들어간다
+        while hi - lo > 1:
+            mid = (lo + hi) // 2
+            if attempt(mid) is not None:
+                lo = mid
+            else:
+                hi = mid
+        lines = attempt(lo) or [text]
+        return lo, balance_lines(text, lines, font_path, lo, box_w, fallback), False
     # 최소 크기에서도 단어를 안 끊고는 안 들어간다. 글자 단위 줄바꿈을 허용하고, 그래도 넘치면
     # 최소 크기 아래로 더 줄인다. 글자가 조금 작아지는 편이 말풍선 밖으로 크게 삐져나오는 것보다 낫다.
     floor = max(8, minimum // 2)

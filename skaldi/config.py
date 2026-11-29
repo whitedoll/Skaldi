@@ -105,6 +105,8 @@ class RenderCfg(BaseModel):
     src_font_scale: float = 0.79        # 원문 글자 크기 추정 계수. 올리면 전체적으로 크게 그린다
     min_src_ratio: float = 0.8          # 원문 글자 크기의 이 배 밑으로는 줄이지 않는다(안 들어가면 단어 중간에서도
                                         # 줄을 바꾸고, 그래도 넘칠 때만 더 줄인다). 0 이면 끔
+    word_src_ratio: float = 0.7         # 단어 중간을 끊기 전에 원문 크기의 이 배까지는 단어 단위로 줄여 본다
+                                        # (min_src_ratio 보다 작아야 쓰인다. 0 이면 바로 끊는다)
     match_style: bool = True            # 원문 글꼴 계열(고딕/명조/손글씨)을 따라감. 끄면 모두 기본 고딕
     match_weight: bool = True           # 원문 굵기(굵은 글씨)를 따라감. 끄면 모두 보통 굵기
     # 그릴 때 위 두 판정(계열·굵기)을 글꼴에 반영할지. 끄면 한 페이지가 모두 기본 고딕 한 가지가 된다.
@@ -192,6 +194,20 @@ class QwenCfg(BaseModel):
     clip_device: str = "cpu"       # 텍스트 인코더 위치: cpu 면 VRAM을 확산 모델에 몰아준다
 
 
+class ReviewCfg(BaseModel):
+    """Claude CLI(claude -p)로 장마다 번역·깔끔함을 검수한다(review.py). 구독 사용량(또는 API 요금)을 쓴다."""
+    enabled: bool = False
+    command: str = "claude"             # claude CLI 실행 파일
+    model: str = "sonnet"               # sonnet | opus | haiku 또는 전체 모델 이름. test 011쪽: sonnet $0.08·30초,
+                                        # opus 는 약 2배 비용에 조금 더 꼼꼼했다
+    effort: str = ""                    # low | medium | high. 빈 값이면 CLI 기본. 낮추면 생각 토큰이 줄어 싸고 빠르다
+    apply_fixes: bool = True            # 고친 번역을 반영해 다시 그린다. false 면 JSON(review)·로그에만 남긴다
+    image_long_side: int = 1568         # 보내는 이미지 긴 변(px). 줄이면 입력 토큰이 준다
+    workers: int = 3                    # 동시에 검수할 장 수(GPU 를 안 쓰므로 여러 장을 함께 보낸다)
+    timeout: int = 300                  # 한 장 제한 시간(초)
+    max_cost_usd: float = 0.0           # 한 작업에서 금액(API 정가 기준)이 이를 넘으면 남은 장 검수를 멈춘다. 0이면 제한 없음
+
+
 class PerfCfg(BaseModel):
     batch_pages: int = 4                # 이만큼씩 묶어 탐지·OCR → LLM → 그리기 순서로 돈다.
                                         # 장마다 번갈아 하면 우리 프로세스와 Ollama 가 VRAM 을 주고받느라
@@ -210,6 +226,7 @@ class Config(BaseModel):
     frontmatter: FrontMatterCfg = FrontMatterCfg()
     layout: LayoutCfg = LayoutCfg()
     perf: PerfCfg = PerfCfg()
+    review: ReviewCfg = ReviewCfg()
     anytext: AnyTextCfg = AnyTextCfg()
     qwen: QwenCfg = QwenCfg()
 

@@ -1,10 +1,15 @@
 """LLM 클라이언트: Ollama(비전·텍스트), Gemini(텍스트 번역 전용)."""
 from __future__ import annotations
 
+import csv
 import io
 import json
 import os
 import re
+import time
+from contextlib import contextmanager
+from dataclasses import dataclass
+from pathlib import Path
 from typing import Any
 
 from PIL import Image
@@ -23,6 +28,131 @@ REFUSAL_PATTERNS = [
 _REFUSAL_RE = re.compile("|".join(REFUSAL_PATTERNS), re.IGNORECASE)
 _HANGUL_RE = re.compile(r"[가-힣]")
 _JA_RE = re.compile(r"[぀-ヿ一-鿿]")
+
+
+@dataclass
+class TokenRow:
+    page: str
+    stage: str
+    model: str
+    prompt: int         # 입력 토큰(이미지 포함). Ollama 는 앞 호출과 같은 앞부분을 캐시로 건너뛰면 그만큼 적게 센다
+    output: int         # 출력 토큰
+    images: int
+    seconds: float
+    cost_usd: float | None = None   # 값을 알려 주는 백엔드(claude CLI)만. API 정가 기준
+    backend: str = "ollama"         # ollama | gemini | claude
+    cache_read: int = 0             # 입력 중 캐시에서 읽은 토큰(claude)
+    cache_write: int = 0            # 입력 중 캐시에 새로 쓴 토큰(claude)
+    thinking: int = 0               # 출력 중 생각 토큰(claude)
+
+
+class TokenLog:
+    """LLM 호출마다 토큰 수를 모은다. 파이프라인이 page·stage 를 붙여 두면 어느 단계가 얼마나 쓰는지 볼 수 있다.
+
+    --debug 로 돌리면 작업 폴더에 tokens.csv 를 남기고 장마다·단계마다 합계를 찍는다."""
+
+    def __init__(self) -> None:
+        import threading
+
+        self.rows: list[TokenRow] = []
+        self._lock = threading.Lock()       # Claude 검수는 여러 장을 동시에 보낸다
+        self.page = ""
+        self.stage = ""
+
+    def reset(self) -> None:
+        self.rows.clear()
+        self.page = self.stage = ""
+
+    def add(self, model: str, prompt: int | None, output: int | None, images: int, seconds: float,
+            cost_usd: float | None = None, backend: str = "ollama", cache_read: int = 0, cache_write: int = 0,
+            thinking: int = 0, page: str | None = None, stage: str | None = None) -> None:
+        """page·stage 를 주면 그 값을 쓴다(여러 스레드에서 부를 때. self.page·stage 는 스레드끼리 공유된다)."""
+        with self._lock:
+            self.rows.append(TokenRow(self.page if page is None else page, self.stage if stage is None else stage, model, int(prompt or 0), int(output or 0), images,
+                                      round(seconds, 2), cost_usd, backend, cache_read, cache_write, thinking))
+
+    @contextmanager
+    def scope(self, page: str | None = None, stage: str | None = None):
+        """with TOKENS.scope(stage="번역"): ... 안에서 부른 호출에 page·stage 를 붙인다."""
+        old = (self.page, self.stage)
+        if page is not None:
+            self.page = page
+        if stage is not None:
+            self.stage = stage
+        try:
+            yield
+        finally:
+            self.page, self.stage = old
+
+    def total(self, rows: list[TokenRow] | None = None) -> dict[str, Any]:
+        rows = self.rows if rows is None else rows
+        costs = [r.cost_usd for r in rows if r.cost_usd is not None]
+        return {"calls": len(rows), "prompt": sum(r.prompt for r in rows), "output": sum(r.output for r in rows),
+                "seconds": sum(r.seconds for r in rows), "cost_usd": sum(costs) if costs else None,
+                "cache_read": sum(r.cache_read for r in rows), "cache_write": sum(r.cache_write for r in rows),
+                "thinking": sum(r.thinking for r in rows)}
+
+    def cost(self, backend: str = "claude") -> float:
+        """지금까지 그 백엔드에 든 금액(API 정가 기준)."""
+        with self._lock:
+            return sum(r.cost_usd or 0.0 for r in self.rows if r.backend == backend)
+
+    def by(self, key: str, rows: list[TokenRow] | None = None) -> dict[str, dict[str, Any]]:
+        rows = self.rows if rows is None else rows
+        groups: dict[str, list[TokenRow]] = {}
+        for r in rows:
+            groups.setdefault(getattr(r, key) or "-", []).append(r)
+        return {k: self.total(v) for k, v in groups.items()}
+
+    def page_line(self, page: str) -> str:
+        """한 장의 로컬 LLM 토큰 요약 한 줄(Claude 검수는 review.usage_line 이 따로 찍는다)."""
+        rows = [r for r in self.rows if r.page == page and r.backend != "claude"]
+        if not rows:
+            return ""
+        t = self.total(rows)
+        parts = " ".join(f"{k} {v['prompt']:,}/{v['output']:,}" for k, v in self.by("stage", rows).items())
+        return f"토큰 입력 {t['prompt']:,} · 출력 {t['output']:,} · 호출 {t['calls']} ({parts})"
+
+    def claude_lines(self) -> list[str]:
+        """Claude CLI 합계(늘 찍는다). 호출이 없으면 빈 목록."""
+        rows = [r for r in self.rows if r.backend == "claude"]
+        if not rows:
+            return []
+        t = self.total(rows)
+        n = len(rows)
+        cost = t["cost_usd"] or 0.0
+        return [f"Claude 합계: {n}장 · 입력 {t['prompt']:,}(캐시 쓰기 {t['cache_write']:,}·읽기 {t['cache_read']:,})"
+                f" · 출력 {t['output']:,}(생각 {t['thinking']:,}) · ${cost:.3f} (장당 ${cost / n:.3f},"
+                f" 입력 {t['prompt'] // n:,} · 출력 {t['output'] // n:,}) · 호출 시간 합 {t['seconds']:.0f}s",
+                "  (금액은 API 정가 기준이다. 구독으로 쓰면 그만큼 사용 한도가 줄어든다)"]
+
+    def summary_lines(self) -> list[str]:
+        """로컬 LLM(Ollama 등) 합계. 첫 줄은 늘, 나머지(단계·모델별)는 --debug 일 때 찍는다."""
+        rows = [r for r in self.rows if r.backend != "claude"]
+        if not rows:
+            return []
+        t = self.total(rows)
+        pages = len({r.page for r in rows if r.page}) or 1
+        out = [f"로컬 LLM 토큰 합계: 입력 {t['prompt']:,} · 출력 {t['output']:,} · 호출 {t['calls']} "
+               f"(장당 입력 {t['prompt'] // pages:,} · 출력 {t['output'] // pages:,})"]
+        for k, v in sorted(self.by("stage", rows).items(), key=lambda kv: -kv[1]["prompt"]):
+            out.append(f"  {k:8} 입력 {v['prompt']:>10,} · 출력 {v['output']:>8,} · 호출 {v['calls']:>4} · {v['seconds']:.0f}s")
+        for k, v in self.by("model", rows).items():
+            out.append(f"  [{k}] 입력 {v['prompt']:,} · 출력 {v['output']:,}")
+        return out
+
+    def save_csv(self, path: Path) -> None:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with path.open("w", encoding="utf-8-sig", newline="") as f:
+            w = csv.writer(f)
+            w.writerow(["page", "stage", "backend", "model", "prompt_tokens", "cache_read", "cache_write",
+                        "output_tokens", "thinking_tokens", "images", "seconds", "cost_usd"])
+            for r in self.rows:
+                w.writerow([r.page, r.stage, r.backend, r.model, r.prompt, r.cache_read, r.cache_write, r.output,
+                            r.thinking, r.images, r.seconds, "" if r.cost_usd is None else r.cost_usd])
+
+
+TOKENS = TokenLog()
 
 
 def png_bytes(img: Image.Image) -> bytes:
@@ -80,6 +210,7 @@ class OllamaClient:
             format=schema or "json",
             options=options,
         )
+        t0 = time.time()
         try:
             resp = self.client.chat(think=False, **kwargs)
         except Exception as e:  # think 파라미터를 모르는 모델/버전
@@ -87,6 +218,8 @@ class OllamaClient:
                 resp = self.client.chat(**kwargs)
             else:
                 raise
+        TOKENS.add(model, getattr(resp, "prompt_eval_count", 0), getattr(resp, "eval_count", 0),
+                   len(images or []), time.time() - t0)
         return extract_json(resp.message.content or "")
 
     def chat_text(self, model: str, prompt: str, system: str | None = None) -> str:
@@ -94,8 +227,10 @@ class OllamaClient:
         if system:
             messages.append({"role": "system", "content": system})
         messages.append({"role": "user", "content": prompt})
+        t0 = time.time()
         resp = self.client.chat(model=model, messages=messages,
                                 options={"temperature": self.cfg.temperature})
+        TOKENS.add(model, getattr(resp, "prompt_eval_count", 0), getattr(resp, "eval_count", 0), 0, time.time() - t0)
         return resp.message.content or ""
 
 
@@ -117,6 +252,7 @@ class GeminiClient:
         contents: list[Any] = [prompt]
         for im in images or []:
             contents.append(types.Part.from_bytes(data=png_bytes(im), mime_type="image/png"))
+        t0 = time.time()
         r = self.client.models.generate_content(
             model=model or self.cfg.gemini_model,
             contents=contents,
@@ -126,6 +262,9 @@ class GeminiClient:
                 temperature=self.cfg.temperature,
             ),
         )
+        um = getattr(r, "usage_metadata", None)
+        TOKENS.add(model or self.cfg.gemini_model, getattr(um, "prompt_token_count", 0),
+                   getattr(um, "candidates_token_count", 0), len(images or []), time.time() - t0, backend="gemini")
         return extract_json(r.text or "")
 
 

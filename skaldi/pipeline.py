@@ -21,7 +21,7 @@ from .erase import Eraser
 from .export import export_result
 from .frontmatter import find as find_frontmatter
 from .glossary import glossary_paths, load_glossary
-from .llm import make_client
+from .llm import TOKENS, make_client
 from .ocr import cross_check, crop_region, dots_over_strokes, fix_ja, make_ocr
 from .order import classify_styles, order_and_classify, pixel_style_check
 from .page import Page, Region
@@ -296,6 +296,7 @@ class Pipeline:
 
         emit("stage", name="OCR")
         ocr = self.ocr
+        TOKENS.page, TOKENS.stage = src.name, "OCR"     # ocr.backend: llm 일 때만 토큰이 잡힌다
         for r in page.regions:
             crop = crop_region(image, r.box, self.cfg.ocr.crop_padding)
             try:
@@ -318,21 +319,25 @@ class Pipeline:
                 page.warnings.append(f"OCR 실패 (id={r.id}): {e}")
             r.ocr_backend = ocr.name
         page.models["ocr"] = ocr.name
+        TOKENS.stage = ""
         page.timing = {"탐지": t1 - t0, "OCR": time.time() - t1}
         return image, page, layout_items
 
     def analyze_llm(self, image: Image.Image, page: Page, layout_items, glossary: dict) -> Page:
         """LLM 으로 하는 뒷부분: 읽기 순서·분류·글꼴·교차검증·번역."""
+        TOKENS.page = Path(page.source).name
         t2 = time.time()
         emit("stage", name="순서·분류")
         sub = {}
         if self.cfg.llm.backend == "ollama":
             ts = time.time()
-            order_and_classify(self.cfg, self.client, image, page)
+            with TOKENS.scope(stage="순서"):
+                order_and_classify(self.cfg, self.client, image, page)
             sub["순서"] = time.time() - ts
             ts = time.time()
             if self.cfg.render.match_style:
-                classify_styles(self.cfg, self.client, image, page)
+                with TOKENS.scope(stage="글꼴"):
+                    classify_styles(self.cfg, self.client, image, page)
             sub["글꼴"] = time.time() - ts
             # 번역 전에 글꼴 판정을 원문 획으로 보정한다 (번역 단계의 손글씨 효과음 판정이 이 값을 쓴다)
             pixel_style_check(np.array(image.convert("L")), page)
@@ -341,7 +346,8 @@ class Pipeline:
             if self.cfg.ocr.cross_check and self.ocr.name == "baberu":
                 emit("stage", name="OCR 교차검증")
                 ts = time.time()
-                cross_check(self.cfg, self.client, image, page)
+                with TOKENS.scope(stage="교차검증"):
+                    cross_check(self.cfg, self.client, image, page)
                 sub["교차검증"] = time.time() - ts
             page.models["vision"] = self.cfg.llm.vision_model
         else:
@@ -359,7 +365,8 @@ class Pipeline:
         dedupe_overlap(page)                 # 겹친 두 상자가 같은 열을 나눠 읽은 중복을 뺀다
         merge_unquoted(page)                 # 색으로 나눴지만 한 문장이었던 조각은 다시 합친다
         emit("stage", name="번역")
-        translate_page(self.cfg, self.client, page, glossary)
+        with TOKENS.scope(stage="번역"):
+            translate_page(self.cfg, self.client, page, glossary)
         t4 = time.time()
         pre = getattr(page, "timing", {}) or {}
         console.print(
@@ -367,6 +374,8 @@ class Pipeline:
             + ("(" + " ".join(f"{k} {v:.1f}" for k, v in sub.items()) + ")" if sub else "")
             + f" · 번역 {t4-t3:.1f}s"
         )
+        if self.debug and (line := TOKENS.page_line(TOKENS.page)):
+            console.print(f"  {line}", style="dim", markup=False)
         return page
 
     def render(self, src: Path, page: Page, renderers: list[str], force: bool = False) -> dict[str, Path]:
@@ -518,11 +527,28 @@ class Pipeline:
             console.print(f"  앞장 {len(front)}장은 번역하지 않고 원본을 둡니다", style="dim")
         console.print(f"[bold]{len(images)}장 처리, 렌더러: {', '.join(renderers)}[/bold]")
         t0 = time.time()
+        TOKENS.reset()
         try:
             self._run_pages(images, glossary, renderers, rerender, force, front)
         finally:
             self.close()
+            self._report_tokens()
         console.print(f"[dim]처리 시간 {time.time() - t0:.1f}s ({len(images)}장, 장당 {(time.time() - t0) / max(1, len(images)):.1f}s)[/dim]")
+
+    def _report_tokens(self) -> None:
+        """이번 작업의 토큰 합계를 찍는다. Claude 검수 합계는 늘 찍고, 로컬 LLM 은 합계 한 줄(--debug 면 단계·모델별까지).
+        --debug 면 작업 폴더에 호출별 tokens.csv 를 남긴다."""
+        for i, ln in enumerate(TOKENS.claude_lines()):
+            console.print(ln, style="bold magenta" if i == 0 else "dim", markup=False)
+        lines = TOKENS.summary_lines()
+        if lines:
+            console.print(lines[0], style="dim", markup=False)
+        if self.debug and TOKENS.rows:
+            for ln in lines[1:]:
+                console.print(ln, style="dim", markup=False)
+            path = self.out / "tokens.csv"
+            TOKENS.save_csv(path)
+            console.print(f"  → 호출별 토큰: {path}", style="dim", markup=False)
 
     def _run_pages(self, images, glossary, renderers, rerender, force, front=None) -> None:
         """batch_pages 장씩 묶어 ① torch(탐지·분할·OCR) ② LLM ③ 지우기·그리기 순서로 돈다.
@@ -567,7 +593,7 @@ class Pipeline:
             # 지우기·렌더링 단계 경고는 이번 실행에서 다시 만들어지므로 옛것을 지운다
             # (안 지우면 --rerender 할 때마다 이미 고친 문제의 경고가 계속 쌓인다)
             page.warnings = [w for w in page.warnings if not w.startswith(
-                ("렌더러", "anytext", "qwen", "LaMa", "말풍선 넓히기", "스타일 측정"))]
+                ("렌더러", "anytext", "qwen", "LaMa", "말풍선 넓히기", "스타일 측정", "검수"))]
             outs = self.render(src, page, renderers, force=force or rerender)
             page.save(jpath)  # font_size, overflow 등 렌더 결과 반영
             console.print(f"[cyan]{escape(src.name)}[/cyan]")
@@ -575,6 +601,56 @@ class Pipeline:
                 console.print(f"  [yellow]! {w}[/yellow]")
             for name, p in outs.items():
                 console.print(f"  → {name}: {p}", markup=False)
+        if self.cfg.review.enabled and pages:
+            self._review_chunk(pages, renderers)
+
+    def _review_chunk(self, pages: dict[Path, Page], renderers: list[str]) -> None:
+        """그린 장들을 Claude CLI 로 검수한다. GPU 를 안 쓰므로 여러 장을 동시에 보내고(review.workers),
+        고친 번역이 있는 장만 다시 그린다(지운 그림은 그대로 쓰므로 1초 안팎)."""
+        from concurrent.futures import ThreadPoolExecutor
+
+        from .review import apply_review, available, review_page, usage_line
+
+        rc = self.cfg.review
+        if not available(self.cfg):
+            if not getattr(self, "_review_warned", False):
+                console.print(f"[yellow]! Claude 검수: '{rc.command}' 를 찾을 수 없어 건너뜁니다[/yellow]")
+                self._review_warned = True
+            return
+        name = self.cfg.render.default if self.cfg.render.default in renderers else renderers[0]
+        todo = []
+        for src, page in pages.items():
+            if rc.max_cost_usd > 0 and TOKENS.cost("claude") >= rc.max_cost_usd:
+                console.print(f"[yellow]! Claude 검수: 금액 한도 ${rc.max_cost_usd:.2f} 에 닿아 남은 장은 건너뜁니다[/yellow]")
+                break
+            rendered = self.render_path(src, name)
+            if rendered.exists():
+                todo.append((src, page, rendered))
+        if not todo:
+            return
+        emit("stage", name="Claude 검수")
+        console.print(f"[magenta]Claude 검수 {len(todo)}장 ({rc.model or '기본 모델'}, 동시 {rc.workers})[/magenta]")
+
+        def one(item):
+            src, page, rendered = item
+            return review_page(self.cfg, page, src, rendered)
+
+        with ThreadPoolExecutor(max_workers=max(1, rc.workers)) as ex:
+            results = list(ex.map(one, todo))
+        for (src, page, _), res in zip(todo, results):
+            n = apply_review(self.cfg, page, res)
+            line = usage_line(res.usage)
+            console.print(f"[cyan]{escape(src.name)}[/cyan] " + (line or "Claude 검수")
+                          + f" · 고침 {len(page.review['fixes'])} · 문제 {len(res.issues)}", markup=True)
+            for f in page.review["fixes"]:
+                console.print(f"  ✎ id={f['id']} {f['before']} → {f['after']}"
+                              + (f"  ({f['why']})" if f["why"] else ""), markup=False, style="dim")
+            for w in page.warnings:
+                if w.startswith("검수"):
+                    console.print(f"  [yellow]! {escape(w)}[/yellow]")
+            if n:
+                self.render(src, page, renderers, force=False)     # 지운 그림은 그대로 두고 글만 다시 그린다
+            page.save(self.json_path(src))
 
     def _analyze_one(self, src: Path, prepared, glossary, renderers, rerender, force, front) -> Page | None:
         """한 장의 Page 를 준비한다(번역까지). 그리지 않는 앞장이거나 건너뛸 장이면 None."""
