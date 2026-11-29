@@ -125,3 +125,46 @@ def find(images: list[Path], detect, cfg: FrontMatterCfg,
             break                          # 본문을 만났다. 뒤는 더 보지 않는다
         front[path] = why
     return front
+
+
+_CLAUDE_SCHEMA = {"type": "object", "properties": {
+    "pages": {"type": "array", "items": {"type": "object", "properties": {
+        "page": {"type": "integer"}, "kind": {"type": "string"}, "why": {"type": "string"}},
+        "required": ["page", "kind"]}},
+    "story_start": {"type": "integer"}},
+    "required": ["pages", "story_start"]}
+
+_CLAUDE_PROMPT = """일본 만화책 앞부분 {n}장이다(이미지마다 바로 앞에 'p번호'를 붙였다). 만화 본문이 몇 번째 장부터 시작하는지 가린다.
+본문 앞에 오는 장(앞장)은 번역하지 않고 원본을 그대로 둔다. 앞장의 예: 표지, 속표지·제목 장, 권두 컬러 일러스트(대사 없는 그림),
+목차, 등장인물 소개, 주의 문구·판권, 광고. 대사가 있는 컷이 이어지는 첫 장이 본문 시작이다(그 장에 제목이 함께 들어 있어도 본문이다).
+대사 없는 첫 컷으로 이야기가 시작하는 경우처럼 애매하면 본문으로 본다(번역할 곳을 빼먹는 쪽이 더 나쁘다).
+pages 에는 장마다 page(번호), kind(cover|title|illustration|toc|characters|notice|ad|story 중 하나), why(짧은 근거)를 넣고,
+story_start 에는 본문이 시작하는 장의 번호를 넣는다(보낸 장이 모두 앞장이면 {last}+1)."""
+
+
+def find_with_claude(images: list[Path], cfg, log=print) -> dict[Path, str] | None:
+    """Claude CLI 로 앞장과 본문 시작을 가린다. 앞 cfg.frontmatter.claude_pages 장을 작게 줄여 한 번에 보낸다.
+
+    규칙 판정(find)은 앞 4장까지만, 말풍선 글자 수·제목 로고 크기·채도로 보아서 컬러 일러스트가 여러 장이거나
+    목차·인물 소개처럼 글자가 많은 앞장을 놓친다. 실패하면 None 을 돌려 규칙 판정으로 넘어간다."""
+    from .review import _image_block, call_claude, usage_line
+
+    fc = cfg.frontmatter
+    pages = images[:max(1, fc.claude_pages)]
+    content: list[dict] = []
+    for i, p in enumerate(pages, 1):
+        content.append({"type": "text", "text": f"p{i}"})
+        content.append(_image_block(p, fc.claude_image_side))
+    content.append({"type": "text", "text": _CLAUDE_PROMPT.format(n=len(pages), last=len(pages))})
+    data, usage, err = call_claude(cfg, content, _CLAUDE_SCHEMA, model=cfg.review.model, effort=cfg.review.effort,
+                                   timeout=cfg.review.timeout, page=pages[0].name, stage="Claude 앞장")
+    if usage:
+        log(usage_line(usage, "Claude 앞장 판정"))
+    if err or not data:
+        log(f"앞장 판정 실패, 규칙으로 판정한다: {err}")
+        return None
+    start = int(data.get("story_start") or 1)
+    start = max(1, min(start, len(pages) + 1))
+    why = {int(p.get("page", 0)): f"{p.get('kind', '')}: {p.get('why', '')}".strip(": ")
+           for p in data.get("pages") or [] if isinstance(p, dict)}
+    return {pages[i]: "Claude — " + (why.get(i + 1) or "앞장") for i in range(start - 1)}

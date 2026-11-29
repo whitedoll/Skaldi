@@ -173,6 +173,9 @@ class FrontMatterCfg(BaseModel):
     logo_area: float = 0.05         # 페이지 면적 대비 이 이상인 '말풍선 밖 글자' = 제목 로고
     sat_margin: float = 0.05        # 본문 채도 중앙값보다 이만큼 높으면 컬러 페이지
     ratio_margin: float = 0.08      # 종횡비가 본문과 이만큼 다르면 판형이 다른 장
+    # Claude 검수(review.enabled)를 켜면 위 규칙 대신 Claude 가 앞 claude_pages 장을 보고 본문 시작을 가린다(실패하면 규칙)
+    claude_pages: int = 8
+    claude_image_side: int = 640    # 장마다 보내는 이미지 긴 변(px). 8장이면 입력 약 8천 토큰
 
 
 class AnyTextCfg(BaseModel):

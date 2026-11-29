@@ -231,6 +231,14 @@ class Pipeline:
             return [d.label for d in dets], [d.box for d in dets]
 
         first_is_cover = self._cover is not None and images[0] == self._cover
+        if self.cfg.review.enabled:
+            from .frontmatter import find_with_claude
+            from .review import available
+
+            if available(self.cfg):
+                front = find_with_claude(images, self.cfg, log=lambda s: console.print(f"  {s}", markup=False))
+                if front is not None:
+                    return front
         return find_frontmatter(images, detect, self.cfg.frontmatter, first_is_cover)
 
     def _read_columns(self, image: Image.Image, r: Region, ocr) -> tuple[str, float] | None:
@@ -522,14 +530,16 @@ class Pipeline:
         if len(paths) > 1:
             console.print("  용어집: " + ", ".join(str(p) for p in paths), markup=False, style="dim")
         emit("pages", total=len(images), out=str(self.out))
+        TOKENS.reset()                  # 앞장 판정도 Claude 를 부를 수 있어 그 전에 비운다
+        from .review import LIMITS
+        LIMITS.clear()
         front = self.find_front(images)
         if front:
             console.print(f"  앞장 {len(front)}장은 번역하지 않고 원본을 둡니다", style="dim")
+            for p, why in front.items():
+                console.print(f"    {p.name}: {why}", style="dim", markup=False)
         console.print(f"[bold]{len(images)}장 처리, 렌더러: {', '.join(renderers)}[/bold]")
         t0 = time.time()
-        TOKENS.reset()
-        from .review import LIMITS
-        LIMITS.clear()
         try:
             self._run_pages(images, glossary, renderers, rerender, force, front)
             if self.cfg.cover.enabled:
