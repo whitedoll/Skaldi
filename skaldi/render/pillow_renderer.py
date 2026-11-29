@@ -95,7 +95,8 @@ class PillowRenderer:
         rc = self.cfg.render
         base = max(8, int(page.height * rc.font_ratio))
         minimum = max(6, int(page.height * rc.min_font_ratio))
-        todo = [r for r in page.regions if r.render and r.text_ko.strip()]
+        # 손글씨 식자(lettering.py)로 그릴 영역은 여기서 그리지 않는다
+        todo = [r for r in page.regions if r.render and r.text_ko.strip() and not r.lettering]
         for r in todo:
             # 정규화 이전에 만든 JSON 으로 다시 그릴 때도 표기를 정리한다 (여러 번 해도 결과가 같다).
             # 폰트가 '…'를 가운데 점(⋯)으로 그려 좁은 말풍선에서 콜론처럼 보이므로 '...'로 통일

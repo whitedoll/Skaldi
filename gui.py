@@ -342,21 +342,21 @@ def idle_html(msg: str = "실행을 누르면 여기에 진행 상황이 표시�
 REVIEW_MODELS = ["sonnet", "opus", "haiku"]
 
 
-def config_toggles(config_name: str) -> tuple[bool, bool, bool, str, bool, bool]:
-    """설정 파일의 (세로 글 가로쓰기, 원문 글꼴 따라가기, Claude 검수, 검수 모델, 세로쓰기 허용, 표지 다시 그리기).
-    체크박스 처음 값으로 쓴다."""
+def config_toggles(config_name: str) -> tuple[bool, bool, bool, str, bool, bool, bool]:
+    """설정 파일의 (세로 글 가로쓰기, 원문 글꼴 따라가기, Claude 검수, 검수 모델, 세로쓰기 허용, 표지 다시 그리기,
+    효과음·신음 번역). 체크박스 처음 값으로 쓴다."""
     try:
         c = load_config(ROOT / (config_name or "config.yaml"))
     except Exception:  # noqa: BLE001  (깨진 설정 파일이라도 화면은 뜨게)
-        return False, False, False, "sonnet", False, False
+        return False, False, False, "sonnet", False, False, False
     return (c.render.free_vertical == "horizontal", c.render.match_font, c.review.enabled,
-            c.review.model or "sonnet", c.render.vertical_text, c.cover.enabled)
+            c.review.model or "sonnet", c.render.vertical_text, c.cover.enabled, c.review.extras)
 
 
 def run_pipeline(paths_text: str, out_root: str, config_name: str, renderer: str, force: bool, rerender: bool,
                  debug: bool = False, as_zip: bool = False, skip_front: bool = True,
                  free_horizontal: bool = False, match_font: bool = False, review: bool = False,
-                 review_model: str = "sonnet", vertical_text: bool = False, cover: bool = False):
+                 review_model: str = "sonnet", vertical_text: bool = False, cover: bool = False, sfx: bool = False):
     """skaldi CLI 를 자식 프로세스로 실행하고 로그·진행도를 실시간으로 흘려보낸다.
 
     입력이 여러 개여도 프로세스는 하나만 띄운다 (모델을 한 번만 로드하기 위해)."""
@@ -391,7 +391,8 @@ def run_pipeline(paths_text: str, out_root: str, config_name: str, renderer: str
                "--match-font" if match_font else "--no-match-font",
                "--review" if review else "--no-review",
                "--vertical-text" if vertical_text else "--no-vertical-text",
-               "--cover" if cover else "--no-cover"]
+               "--cover" if cover else "--no-cover",
+               "--sfx" if sfx else "--no-sfx"]
     if review and review_model:
         toggles += ["--review-model", review_model]
     cmd += toggles
@@ -601,7 +602,7 @@ def build() -> gr.Blocks:
                                      info="zip/cbz 입력은 원래부터 zip 으로 나온다. 폴더 입력도 zip 으로 만든다")
                 front_cb = gr.Checkbox(label="표지·속표지 건너뛰기", value=True,
                                        info="앞장은 번역하지 않고 원본을 그대로 둔다. 끄면 앞장도 번역한다")
-            _fh, _mf, _rv, _rm, _vt, _cv = config_toggles("config.yaml")
+            _fh, _mf, _rv, _rm, _vt, _cv, _sx = config_toggles("config.yaml")
             with gr.Row():
                 horiz_cb = gr.Checkbox(label="말풍선 밖 세로 글 가로쓰기", value=_fh,
                                        info="긴 세로 나레이션·대사를 원문 자리 근처에 가로로 쓰고 흰 외곽선 띠까지 지운다. "
@@ -617,6 +618,9 @@ def build() -> gr.Blocks:
                                         info="그린 뒤 claude CLI 로 장마다 오역·판독 오류를 고치고 덜 지운 자국을 경고로 남긴다. "
                                              "앞장(표지·권두 일러스트·목차)과 본문 시작도 Claude 가 가린다. "
                                              "장당 약 30초·$0.08(sonnet, API 정가 기준). 로그에 장마다·합계 토큰과 금액이 찍힌다")
+                sfx_cb = gr.Checkbox(label="효과음·신음 손글씨 변환 (Claude 검수 때)", value=_sx,
+                                     info="원본으로 남긴 효과음·외침·신음과 탐지기가 놓친 글자까지 검수해, 번역할 것은 말랑한 "
+                                          "손글씨로 다시 그린다. 그런 장은 약 $0.15 더 든다(sonnet, API 정가 기준)")
                 cover_cb = gr.Checkbox(label="표지 제목 Claude 로 다시 그리기", value=_cv,
                                        info="첫 장의 일본어 제목 로고를 지우고 Claude 가 SVG 로 그린 한글 로고를 얹는다. "
                                             "sonnet 으로 약 $0.12(API 정가 기준)")
@@ -633,10 +637,10 @@ def build() -> gr.Blocks:
             up.upload(accept_upload, [up, path], path)
             out_btn.click(lambda cur: pick_out(cur), out_box, out_box, queue=False)
             cfg_dd.change(lambda name: config_toggles(name), cfg_dd,
-                          [horiz_cb, font_cb, review_cb, review_dd, vert_cb, cover_cb], queue=False)
+                          [horiz_cb, font_cb, review_cb, review_dd, vert_cb, cover_cb, sfx_cb], queue=False)
             run_btn.click(run_pipeline,
                           [path, out_box, cfg_dd, renderer, force, rerender, debug_cb, zip_cb, front_cb,
-                           horiz_cb, font_cb, review_cb, review_dd, vert_cb, cover_cb],
+                           horiz_cb, font_cb, review_cb, review_dd, vert_cb, cover_cb, sfx_cb],
                           [prog, log])
 
         with gr.Tab("내보내기"):

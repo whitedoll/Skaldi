@@ -408,6 +408,12 @@ class Pipeline:
                 page.warnings.append(f"렌더러 {name} 실패: {e}")
                 console.print(f"  [red]렌더러 {name} 실패: {e}[/red]")
                 continue
+            if name == "pillow" and page.lettering:
+                from .lettering import apply_cached
+
+                lettered = apply_cached(self.cfg, self.eraser, image, out, page)
+                if lettered is not None:
+                    out = lettered          # 손글씨 식자(검수 때 Claude 가 그려 둔 SVG)를 얹는다
             path = self.render_path(src, name)
             save_image(out, path, self.cfg.render.jpeg_quality)
             results[name] = path
@@ -678,6 +684,11 @@ class Pipeline:
                 todo.append((src, page, rendered))
         if not todo:
             return
+        if rc.extras:
+            from .review import add_layout_candidates
+
+            for _, page, _ in todo:
+                add_layout_candidates(page)     # 탐지기가 놓친 글자·효과음 덩어리도 검수 후보로
         emit("stage", name="Claude 검수")
         console.print(f"[magenta]Claude 검수 {len(todo)}장 ({rc.model or '기본 모델'}, 동시 {rc.workers})[/magenta]")
 
@@ -688,7 +699,7 @@ class Pipeline:
         with ThreadPoolExecutor(max_workers=max(1, rc.workers)) as ex:
             results = list(ex.map(one, todo))
         for (src, page, _), res in zip(todo, results):
-            n = apply_review(self.cfg, page, res)
+            n = apply_review(self.cfg, page, res, original=src)
             line = usage_line(res.usage)
             console.print(f"[cyan]{escape(src.name)}[/cyan] " + escape(line or "Claude 검수")
                           + f" · 고침 {len(page.review['fixes'])} · 색 {len(page.review['colors'])}"
@@ -700,11 +711,54 @@ class Pipeline:
                 hx = lambda v: "#%02x%02x%02x" % tuple(v) if v else "없음"   # noqa: E731
                 console.print(f"  🎨 id={c['id']} 글자 {hx(c['fill'])} · 외곽선 {hx(c['outline'])}"
                               + (f"  ({c['why']})" if c["why"] else ""), markup=False, style="dim")
+            for x in page.review.get("lettered", []):
+                console.print(f"  ✍ id={x['id']} {x['ja']} → {x['ko']} ({x['style']})"
+                              + (f"  {x['why']}" if x["why"] else ""), markup=False, style="dim")
             for w in page.warnings:
                 if w.startswith("검수"):
                     console.print(f"  [yellow]! {escape(w)}[/yellow]")
             if n:
                 self.render(src, page, renderers, force=False)     # 지운 그림은 그대로 두고 글만 다시 그린다
+            page.save(self.json_path(src))
+        self._letter_chunk([(src, page) for src, page, _ in todo], renderers, name)
+
+    def _letter_chunk(self, pages: list[tuple[Path, Page]], renderers: list[str], name: str) -> None:
+        """검수에서 손글씨로 그리기로 한 영역을 Claude 가 SVG 로 그린다(lettering.py). 지우기(LaMa)는 한 장씩,
+        Claude 호출은 여러 장을 동시에 한다. SVG 는 page.lettering 에 남아 다시 그릴 때 그대로 쓴다."""
+        from concurrent.futures import ThreadPoolExecutor
+
+        from . import lettering as LT
+
+        jobs = []
+        for src, page in pages:
+            rs = LT.items(page)
+            if not rs or (page.lettering or {}).get("sig") == LT.signature(rs):
+                continue
+            rendered = self.render_path(src, name)
+            if not rendered.exists():
+                continue
+            original = Image.open(src).convert("RGB")
+            erased = LT.erase(self.cfg, self.eraser, original, Image.open(rendered).convert("RGB"), page, rs)
+            jobs.append((src, page, rs, original, erased))
+        if not jobs:
+            return
+        emit("stage", name="Claude 식자")
+        console.print(f"[magenta]손글씨 식자 {len(jobs)}장 ({sum(len(j[2]) for j in jobs)}곳)[/magenta]")
+
+        def one(job):
+            src, page, rs, original, erased = job
+            return LT.design(self.cfg, src, original, erased, rs,
+                             log=lambda s, n=src.name: console.print(f"  {n} {s}", markup=False))
+
+        with ThreadPoolExecutor(max_workers=max(1, self.cfg.review.workers)) as ex:
+            outs = list(ex.map(one, jobs))
+        for (src, page, rs, _, _), (svg, usages, err) in zip(jobs, outs):
+            if svg is None:
+                page.warnings.append(f"검수: 손글씨 식자 실패 — {err}")
+                console.print(f"  [yellow]! {escape(src.name)} 손글씨 식자 실패: {escape(err)}[/yellow]")
+                continue
+            page.lettering = {"svg": svg, "sig": LT.signature(rs), "usage": usages}
+            self.render(src, page, renderers, force=False)        # 다른 글은 그대로, 손글씨를 지우고 얹는다
             page.save(self.json_path(src))
 
     def _analyze_one(self, src: Path, prepared, glossary, renderers, rerender, force, front) -> Page | None:
