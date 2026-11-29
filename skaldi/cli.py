@@ -96,7 +96,7 @@ def main(argv: list[str] | None = None) -> int:
                     help="그린 뒤 Claude CLI(claude -p)로 장마다 번역·깔끔함을 검수하고 고친 번역으로 다시 그린다. "
                          "장마다·작업 끝에 Claude 토큰과 금액(API 정가 기준)을 찍는다. 주지 않으면 설정 파일의 review.enabled")
     ap.add_argument("--sfx", action=argparse.BooleanOptionalAction, default=None,
-                    help="효과음·신음 손글씨 변환: Claude 검수 때 효과음·신음·외침도 번역할지 가려 말랑한 손글씨로 다시 그린다"
+                    help="효과음·신음 손글씨 변환: Claude 검수 때 효과음·신음·외침도 번역할지 가려 붓펜 손글씨로 다시 그린다"
                          "(--no-sfx 면 대사·나레이션만). "
                          "주지 않으면 설정 파일의 review.extras")
     ap.add_argument("--review-model", default=None,

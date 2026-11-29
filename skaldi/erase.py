@@ -1558,18 +1558,48 @@ def columns_say_dark_on_white(img: np.ndarray, box: list[int]) -> bool | None:
 
     열 측정은 글자 크기 조각만 골라 색을 재므로, 흰 테두리를 두른 굵은 글씨에서 획 측정(measure_text_style)보다
     믿을 만하다(nashio 3권 27쪽: 획 측정은 흰색·연주황으로 잡았고 열 측정은 검정 글자·흰 둘레)."""
-    if not is_vertical_block(box):
-        return None
     x1, y1, x2, y2 = (int(v) for v in box)
-    cols, _ = find_columns(img[y1:y2, x1:x2])
-    if not any(c.n >= 3 for c in cols):
-        return None
+    cols, _ = find_columns(img[y1:y2, x1:x2]) if is_vertical_block(box) else ([], 0.0)
+    if not any(c.n >= 2 for c in cols):
+        return _halo_says_dark_on_white(img, box)
     fill, halo = dominant_colors(cols)
     lum = lambda c: 0.299 * c[0] + 0.587 * c[1] + 0.114 * c[2]  # noqa: E731
     chroma = max(fill) - min(fill)
     if chroma > 40:
         return None                                 # 유채색 글자는 따로 판단하지 않는다
     return lum(fill) < 90 and halo is not None and lum(halo) > 200
+
+
+def _halo_says_dark_on_white(img: np.ndarray, box: list[int]) -> bool | None:
+    """열로 못 재는 짧은 글('くる', 'くるッ')은 픽셀로 본다: 아주 어두운 획을 흰 띠가 둘러싸고 있으면 검은 글자·흰 테두리.
+    nashio 27쪽에서 같은 'くるッ' 세 곳 중 열로 잴 수 있던 한 곳만 바로잡히고 나머지 둘은 흰 글자로 그려졌다."""
+    h, w = img.shape[:2]
+    x1, y1, x2, y2 = (int(v) for v in box)
+    pad = max(4, int(0.1 * min(x2 - x1, y2 - y1)))
+    crop = img[max(0, y1 - pad):min(h, y2 + pad), max(0, x1 - pad):min(w, x2 + pad)]
+    if crop.size == 0:
+        return None
+    lum = crop.astype(np.float32) @ np.array([0.299, 0.587, 0.114], np.float32)
+    dark = (lum < 70).astype(np.uint8)
+    # 글자 획만: 크롭 넓이의 2% 이상인 어두운 덩어리(그림의 가는 선·빗금은 빠진다)
+    n, lab, st, _ = cv2.connectedComponentsWithStats(dark, connectivity=8)
+    keep = [i for i in range(1, n) if st[i][4] >= 0.02 * dark.size]
+    if not keep:
+        return None
+    glyph = np.isin(lab, keep).astype(np.uint8)
+    frac = glyph.mean()
+    if not 0.03 <= frac <= 0.5:
+        return None
+    # 획 가장자리의 중간 밝기 픽셀을 건너뛰고 조금 바깥 띠를 본다
+    k1 = max(3, int(0.015 * min(crop.shape[:2])) | 1)
+    k2 = max(k1 + 4, int(0.06 * min(crop.shape[:2])) | 1)
+    ring = (cv2.dilate(glyph, np.ones((k2, k2), np.uint8)) > 0) & (cv2.dilate(glyph, np.ones((k1, k1), np.uint8)) == 0)
+    if ring.sum() < 30:
+        return None
+    white = (lum[ring] > 215).mean()
+    if white > 0.6:
+        return True
+    return None
 
 
 def _columns_color(img: np.ndarray, r: Region) -> None:

@@ -1,5 +1,7 @@
 """손글씨 느낌의 외침·신음·효과음을 Claude 가 SVG 로 그린다(review.extras 로 번역하기로 한 영역).
 
+글꼴은 나눔손글씨 붓(OFL)으로 통일했다. 둥근 Jua 와 견줘 원문 붓글씨·마커 글씨에 가까웠다(nashio 27쪽 きたッ·くるッ).
+
 Pillow 고딕으로 쓰면 원문의 붓글씨·말랑한 효과음 글씨 느낌이 사라진다. 사람이 하는 식자처럼 손글씨 계열 글꼴에
 회전·글자마다 다른 크기·두꺼운 테두리를 입히면 되는데, 그 디자인을 표지(cover.py)처럼 Claude 에게 맡긴다.
 
@@ -43,11 +45,14 @@ _PROMPT = """일본 만화 한 페이지의 외침·신음·효과음 글자를 
 첫 이미지는 원본, 둘째는 아래 영역들의 원문을 지운 페이지다(둘 다 {scale:.2f} 배). 그 뒤는 영역마다 원본 글자를 크게 잘라 낸
 조각(앞에 영역 번호를 적었다){ref_note}. SVG 는 원래 크기 좌표로 그린다.
 
-목표: 반듯한 글꼴로 '쓴' 느낌이 아니라 손으로 '그린' 말랑하고 통통 튀는 손글씨 느낌. 원본 조각의 흐름·크기·기울기를 따른다.
-- 둥글고 통통한 글꼴을 쓴다: 'Jua' 가 기본, 더 굵게는 'Do Hyeon', 귀엽게는 'Gaegu'. 거칠기 필터(feTurbulence·
-  feDisplacementMap)는 쓰지 않는다 — 획이 부서져 읽기 어려웠다.
-- 글자마다 따로 놓는다(<text> 를 글자마다). 글자마다 기울기(-20~20°)·크기(±25%)·높낮이를 조금씩 달리해 통통 튀게 한다.
-  첫 글자나 힘준 글자는 크게, 늘어지는 소리(엇·읏·~·♡)는 작아지며 흐르게. 글자끼리 살짝 맞닿을 만큼 붙이되 크게 겹치지 않게.
+목표: 반듯한 글꼴로 '쓴' 느낌이 아니라 붓펜으로 빠르게 '그린' 손글씨 느낌. 원본 조각의 흐름·크기·기울기를 따른다.
+- 글꼴은 모두 'Nanum Brush Script'(붓펜 손글씨)로 통일한다. 이 글꼴은 획이 가늘다 — 굵은 원문이면 같은 색 stroke(글자
+  크기의 4~8%, stroke-linejoin round)를 채움 아래에 깔아 획을 두껍게 한다. ♡ 는 이 글꼴에 없으니 ♡ 만 'Jua' 로 쓴다.
+  거칠기 필터(feTurbulence·feDisplacementMap)는 쓰지 않는다 — 획이 부서져 읽기 어려웠다.
+- 글자 크기를 과감하게 바꿔 자리를 채운다(글자를 하나씩 <text> 로). 글자마다 크기를 원문 글자 크기의 0.6~1.8 배 사이에서
+  크게 달리하고, 기울기(-25~25°)·높낮이도 달리한다. 힘준 첫 글자나 끝 글자는 가장 크게(원문 글자의 1.5 배 이상), 늘어지는
+  소리(엇·읏·~·♡)는 점점 작아지며 흐르게. 글자 수가 적어 자리가 남으면 글자를 키워 원문이 차지하던 높이·폭을 거의 다 채운다
+  (원문 글자들의 바깥 상자와 번역 글자들의 바깥 상자가 비슷해야 한다). 글자끼리 살짝 맞닿을 만큼 붙이되 크게 겹치지 않게.
 - 테두리는 원본을 따른다. 영역 목록의 outline 이 null 이고 조각에서도 원본 글자에 테두리가 없으면 테두리를 넣지 않는다
   (글자 채움만). 원본에 흰 테두리가 있으면 둥근 흰 stroke(글자 크기의 15~22%, stroke-linejoin round)를, 흰 테두리 바깥에
   검은 선이 한 겹 더 있으면 그것까지 그린다. 글자 색(fill)도 원본을 따른다(회색 채움+검은 선 같은 것도 그대로).
@@ -61,12 +66,12 @@ SVG 규칙:
 - <svg xmlns="http://www.w3.org/2000/svg" width="{w}" height="{h}" viewBox="0 0 {w} {h}">. 배경은 투명(배경 사각형 금지).
 - font-family 는 아래 글꼴만 쓴다:
 {fonts}
-- transform(rotate/skewX/scale), <textPath>, 그림자 filter 는 써도 된다. ♡ 가 없는 글꼴이면 ♡ 만 Jua 나 Do Hyeon 으로 쓴다.
+- transform(rotate/skewX/scale), <textPath>, 그림자 filter 는 써도 된다.
 - <image>, 외부 파일·URL, <script>, <foreignObject> 금지.
 JSON 으로만 답한다: svg(SVG 전체), notes(한두 문장)."""
 
 _AGAIN = """방금 SVG 를 얹은 결과가 둘째 이미지, 그 뒤는 영역마다 원본 조각과 지금 결과 조각을 나란히 붙인 것(왼쪽 원본 | 오른쪽 지금)이다.
-원본의 흐름과 말랑하고 통통 튀는 손글씨 느낌에 더 가깝게 고치고, 테두리·색은 원본과 같게(원본에 테두리가 없으면 없게) 맞춘다.
+원본의 흐름과 붓펜 손글씨 느낌에 더 가깝게 고치고, 글자가 원문 자리보다 작게 비어 보이면 크기 변화를 더 키워 채우고, 테두리·색은 원본과 같게(원본에 테두리가 없으면 없게) 맞춘다.
 지운 얼룩이 드러나거나 다른 그림·글을 가리면 고친다. 읽기 쉬움은 지킨다. 고친 SVG 전체를 다시 낸다(같은 규칙).
 지난 SVG:
 """
@@ -200,7 +205,7 @@ def design(cfg: Config, src: Path, original: Image.Image, erased: Image.Image, r
     ref = ref if ref is not None and ref.exists() else None
     text = _PROMPT.format(target=cfg.translate.target_lang, scale=scale, items=json.dumps(listing, ensure_ascii=False),
                           w=w, h=h, fonts=_font_list(files),
-                          ref_note=", 마지막은 참고 식자 예시(다른 작품의 한국어판 — 이런 말랑한 손글씨 느낌을 낸다)" if ref else "")
+                          ref_note=", 마지막은 참고 식자 예시(다른 작품의 한국어판 — 이런 생동감 있는 손글씨 식자 느낌을 낸다)" if ref else "")
     content = [_image_block(original, rc.image_long_side), _image_block(erased, rc.image_long_side)]
     for r in rs:
         content += [{"type": "text", "text": f"영역 #{r.id} 원본 조각"}, _image_block(_crop(original, r.box), 768)]

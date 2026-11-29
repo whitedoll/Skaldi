@@ -99,7 +99,7 @@ review:                         # Claude CLI(claude -p)로 장마다 번역·깔
   workers: 3                    # 동시에 검수할 장 수 (GPU 를 쓰지 않는다)
   max_cost_usd: 0               # 한 작업에서 이 금액을 넘으면 남은 장 검수를 멈춘다 (0이면 제한 없음)
   extras: true                  # 효과음·신음 손글씨 변환(GUI 체크박스, CLI --sfx/--no-sfx). 원본으로 남긴 효과음·외침·신음과
-                                # 탐지기가 놓친 글자까지 검수해, 번역할 것은 말랑한 손글씨로 다시 그린다(fonts/sfx 무료 글꼴 +
+                                # 탐지기가 놓친 글자까지 검수해, 번역할 것은 붓펜 손글씨로 다시 그린다(fonts/sfx 무료 글꼴 +
                                 # Claude SVG, 참고 예시 refs/lettering_ref.webp). 그런 장은 약 $0.15 더 든다
   find_missed: true             # 어느 상자에도 안 든 글자를 Claude 가 찾아 보탠다
   letter_rounds: 2              # 손글씨 SVG 를 그린 뒤 보여 주고 고치게 하는 횟수

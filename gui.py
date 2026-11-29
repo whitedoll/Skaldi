@@ -619,7 +619,7 @@ def build() -> gr.Blocks:
                                              "앞장(표지·권두 일러스트·목차)과 본문 시작도 Claude 가 가린다. "
                                              "장당 약 30초·$0.08(sonnet, API 정가 기준). 로그에 장마다·합계 토큰과 금액이 찍힌다")
                 sfx_cb = gr.Checkbox(label="효과음·신음 손글씨 변환 (Claude 검수 때)", value=_sx,
-                                     info="원본으로 남긴 효과음·외침·신음과 탐지기가 놓친 글자까지 검수해, 번역할 것은 말랑한 "
+                                     info="원본으로 남긴 효과음·외침·신음과 탐지기가 놓친 글자까지 검수해, 번역할 것은 붓펜 "
                                           "손글씨로 다시 그린다. 그런 장은 약 $0.15 더 든다(sonnet, API 정가 기준)")
                 cover_cb = gr.Checkbox(label="표지 제목 Claude 로 다시 그리기", value=_cv,
                                        info="첫 장의 일본어 제목 로고를 지우고 Claude 가 SVG 로 그린 한글 로고를 얹는다. "
