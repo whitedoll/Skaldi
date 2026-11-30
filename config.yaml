@@ -89,7 +89,7 @@ cover:                          # 표지(첫 장) 제목 로고를 Claude CLI �
   enabled: false
   model: sonnet                 # 시험에서 sonnet 이 opus 보다 나았다(opus 는 권수 배지를 덮고 2.5배 비쌌다)
   rounds: 2                     # 그린 결과를 보여 주고 고치게 하는 횟수. 회당 sonnet 약 $0.06(API 정가 기준)
-  min_area: 0.02                # 분할 모델 글자 중 상자가 페이지의 이 비율 이상인 것만 제목으로 지운다(작가명 등 작은 글은 둔다)
+  min_area: 0.005               # 분할 모델 글자 중 상자가 페이지의 이 비율 이상인 것(제목·부제·띠 문구)만 지우고 다시 그린다
 
 review:                         # Claude CLI(claude -p)로 장마다 번역·깔끔함 검수. GUI 'Claude 검수' 체크, CLI --review
   enabled: false
@@ -102,7 +102,9 @@ review:                         # Claude CLI(claude -p)로 장마다 번역·깔
                                 # 탐지기가 놓친 글자까지 검수해, 번역할 것은 붓펜 손글씨로 다시 그린다(fonts/sfx 무료 글꼴 +
                                 # Claude SVG, 참고 예시 refs/lettering_ref.webp). 그런 장은 약 $0.15 더 든다
   find_missed: true             # 어느 상자에도 안 든 글자를 Claude 가 찾아 보탠다
-  letter_rounds: 2              # 손글씨 SVG 를 그린 뒤 보여 주고 고치게 하는 횟수
+  letter_rounds: 1              # 손글씨 SVG 를 그린 뒤 보여 주고 고치게 하는 횟수(1 기본, 2 면 사용량 약 2배. GUI·--letter-rounds)
+  max_usage_pct: 90             # Claude 5시간·주간 사용률이 이 % 를 넘을 것 같으면 시작하지 않거나 그 자리에서 멈추고,
+                                # 못 한 단계는 작업 폴더 claude_pending.json 에 남긴다(GUI '남은 Claude 작업 이어서 하기', --claude-resume)
 
 erase:
   bubble_padding: 6             # 글자 획 탐색 크롭 여백(px)

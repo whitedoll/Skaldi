@@ -93,6 +93,10 @@ def _grow_to_columns(image: Image.Image, b: list[int], others: list[list[int]], 
     return [max(lo, x1), b[1], min(hi, x2), b[3]]
 
 
+class ClaudeBudgetError(RuntimeError):
+    """Claude 사용 한도가 모자랄 것 같아 작업을 시작하지 않는다."""
+
+
 class Pipeline:
     """무거운 모델은 처음 필요할 때 한 번만 로드한다."""
 
@@ -113,6 +117,10 @@ class Pipeline:
         self._layout = None
         self._renderers: dict[str, object] = {}
         self._cover: Path | None = None       # zip 의 첫 이미지(표지). 라벨을 그리지 않는다
+        self._covered: set[Path] = set()      # Claude 가 표지를 다시 그린 장(앞장 복사로 덮어쓰지 않는다)
+        self._pending: dict[str, set[str]] = {}   # 한도 때문에 못 한 Claude 단계 {장 이름: {review, letter, cover}}
+        self.resume = False                   # --claude-resume: claude_pending.json 에 남은 Claude 단계만 다시 한다
+        self._resume: dict[str, set[str]] | None = None
 
     # ---- lazy loaders -------------------------------------------------
     @property
@@ -513,6 +521,14 @@ class Pipeline:
     def _discard_work(self, work: Path, final: Path) -> None:
         if work is final:
             return
+        if (work / "claude_pending.json").exists():
+            # 못 한 Claude 단계가 있으면 이어서 할 수 있게 작업 폴더를 결과 자리(<이름>_ko/)로 옮겨 둔다
+            if not final.exists():
+                shutil.move(str(work), str(final))
+                console.print(f"  이어서 하려고 작업 폴더를 남깁니다: {final}", markup=False)
+            else:
+                console.print(f"[yellow]  이어서 하려면 이 작업 폴더가 필요합니다: {work}[/yellow]", markup=True)
+            return
         shutil.rmtree(work, ignore_errors=True)
         if work.exists():
             console.print(f"[yellow]임시 작업 폴더를 지우지 못했습니다: {work}[/yellow]", markup=True)
@@ -537,25 +553,112 @@ class Pipeline:
             console.print("  용어집: " + ", ".join(str(p) for p in paths), markup=False, style="dim")
         emit("pages", total=len(images), out=str(self.out))
         TOKENS.reset()                  # 앞장 판정도 Claude 를 부를 수 있어 그 전에 비운다
-        from .review import LIMITS
+        from .review import LIMITS, Budget
         LIMITS.clear()
+        Budget.reset()
+        self._pending, self._resume = {}, None
+        first = (list_images(input_dir) or [None])[0]
+        if self.resume:
+            self._resume = self._load_pending()
+            if not self._resume:
+                console.print("이어서 할 Claude 작업이 없습니다 (claude_pending.json 없음)")
+                return
+            self.cfg.review.enabled = True
+            names = set(self._resume)
+            cover_todo = first is not None and "cover" in self._resume.get(first.name, set())
+            images = [p for p in images if p.name in names and self._resume[p.name] - {"cover"}]
+            console.print(f"[magenta]남은 Claude 작업 이어서: {len(images)}장"
+                          + (" + 표지" if cover_todo else "") + "[/magenta]")
+            if not self._budget_gate(len(images), cover_todo):
+                self._save_pending()
+                return
+            t0 = time.time()
+            try:
+                if cover_todo:
+                    self._redraw_cover(first, renderers)
+                if images:
+                    self._run_pages(images, glossary, renderers, True, False, {})
+            finally:
+                self.close()
+                self._save_pending()
+                self._report_tokens()
+            console.print(f"[dim]처리 시간 {time.time() - t0:.1f}s[/dim]")
+            return
         front = self.find_front(images)
         if front:
             console.print(f"  앞장 {len(front)}장은 번역하지 않고 원본을 둡니다", style="dim")
             for p, why in front.items():
                 console.print(f"    {p.name}: {why}", style="dim", markup=False)
         console.print(f"[bold]{len(images)}장 처리, 렌더러: {', '.join(renderers)}[/bold]")
+        cover_todo = (self.cfg.cover.enabled and first is not None and first in images and first in front)
+        if self.cfg.cover.enabled and first is not None and first in images and first not in front:
+            console.print("  첫 장이 앞장(표지)이 아니라고 판정돼 표지 다시 그리기는 건너뜁니다", style="dim")
+        n_review = len([p for p in images if p not in front]) if self.cfg.review.enabled else 0
+        if (n_review or cover_todo) and not self._budget_gate(n_review, cover_todo):
+            raise ClaudeBudgetError("Claude 사용 한도가 모자랄 것 같아 작업을 시작하지 않습니다")
         t0 = time.time()
         try:
+            if cover_todo:
+                self._redraw_cover(first, renderers)    # 표지는 맨 앞에서: 한도가 차도 표지는 남는다
             self._run_pages(images, glossary, renderers, rerender, force, front)
-            if self.cfg.cover.enabled:
-                first = (list_images(input_dir) or [None])[0]
-                if first is not None and first in images:
-                    self._redraw_cover(first, renderers)
         finally:
             self.close()
+            self._save_pending()
             self._report_tokens()
         console.print(f"[dim]처리 시간 {time.time() - t0:.1f}s ({len(images)}장, 장당 {(time.time() - t0) / max(1, len(images)):.1f}s)[/dim]")
+
+    def _budget_gate(self, pages: int, cover: bool) -> bool:
+        """작업 전에 한도를 어림한다. 모자랄 것 같으면 이유를 찍고 False."""
+        from .review import available, budget_ok, estimate_usd
+
+        if self.cfg.review.max_usage_pct <= 0 or not available(self.cfg):
+            return True
+        est = estimate_usd(self.cfg, pages, cover)
+        ok, why = budget_ok(self.cfg, est)
+        console.print(f"  Claude 예상 사용: 약 ${est:.2f}(API 정가 기준) — {why}", style="dim" if ok else "bold red",
+                      markup=False)
+        if not ok:
+            console.print("  [red]5시간 한도가 풀린 뒤 다시 실행하거나, review.max_usage_pct 를 올리거나, "
+                          "Claude 검수·표지를 끄고 실행하세요[/red]")
+        return ok
+
+    def _mark(self, src: Path, stage: str) -> None:
+        self._pending.setdefault(src.name, set()).add(stage)
+
+    def _pending_path(self) -> Path:
+        return self.out / "claude_pending.json"
+
+    def _load_pending(self) -> dict[str, set[str]]:
+        import json
+
+        p = self._pending_path()
+        if not p.exists():
+            return {}
+        try:
+            return {k: set(v) for k, v in json.loads(p.read_text(encoding="utf-8")).get("pages", {}).items()}
+        except Exception:  # noqa: BLE001
+            return {}
+
+    def _save_pending(self) -> None:
+        """못 한 Claude 단계를 작업 폴더에 남긴다(--claude-resume 이 읽는다). 다 했으면 지운다."""
+        import json
+
+        from .review import Budget
+
+        p = self._pending_path()
+        if self._resume is not None:                 # 이어서 하기: 이번에 못 한 것만 남긴다
+            left = {k: v for k, v in self._pending.items() if v}
+        else:
+            left = self._pending
+        if left:
+            p.parent.mkdir(parents=True, exist_ok=True)
+            p.write_text(json.dumps({"reason": Budget.hit, "pages": {k: sorted(v) for k, v in sorted(left.items())}},
+                                    ensure_ascii=False, indent=1), encoding="utf-8")
+            console.print(f"[yellow]! Claude 단계 {len(left)}장을 못 했습니다({Budget.hit or '한도 어림'}). "
+                          f"한도가 풀린 뒤 GUI '남은 Claude 작업 이어서 하기'(CLI --claude-resume)로 이어서 할 수 있습니다: "
+                          f"{', '.join(sorted(left))}[/yellow]")
+        elif p.exists():
+            p.unlink()
 
     def _redraw_cover(self, src: Path, renderers: list[str]) -> None:
         """표지 제목을 Claude 가 SVG 로 다시 그려 결과 자리에 둔다(cover.py). 실패하면 원본(또는 그린 결과)을 둔다."""
@@ -565,11 +668,19 @@ class Pipeline:
         if not available(self.cfg):
             console.print(f"[yellow]! 표지: '{self.cfg.review.command}' 를 찾을 수 없어 건너뜁니다[/yellow]")
             return
+        from .review import Budget, budget_ok, estimate_usd
+
+        ok, why = budget_ok(self.cfg, estimate_usd(self.cfg, 0, True))
+        if not ok:
+            console.print(f"  [yellow]! 표지: {escape(why)} — 건너뜁니다[/yellow]")
+            self._mark(src, "cover")
+            return
         emit("stage", name="Claude 표지")
         console.print(f"[magenta]{escape(src.name)} 표지 제목을 Claude({self.cfg.cover.model})가 다시 그립니다[/magenta]")
         image = Image.open(src).convert("RGB")
         items = self.layout_items(src, image)
         title_ja = title_ko = ""
+        regions = []
         jpath = self.json_path(src)
         if jpath.exists():
             regions = [r for r in Page.load(jpath).regions if r.text_ja.strip()]
@@ -578,10 +689,13 @@ class Pipeline:
                 title_ja, title_ko = big.text_ja, big.text_ko
         out, rec = redraw_cover(self.cfg, self.eraser, src, image, items, title_ja, title_ko,
                                 work=self.out if self.debug else None,
-                                log=lambda s: console.print(f"  {s}", markup=False))
+                                log=lambda s: console.print(f"  {s}", markup=False), regions=regions)
         if out is None:
             console.print(f"  [yellow]! 표지를 다시 그리지 못해 그대로 둡니다: {escape(str(rec.get('error')))}[/yellow]")
+            if Budget.hit:
+                self._mark(src, "cover")
             return
+        self._covered.add(src)
         for name in renderers:
             path = self.render_path(src, name)
             save_image(out, path, self.cfg.render.jpeg_quality)
@@ -658,7 +772,17 @@ class Pipeline:
             for name, p in outs.items():
                 console.print(f"  → {name}: {p}", markup=False)
         if self.cfg.review.enabled and pages:
-            self._review_chunk(pages, renderers)
+            if self._resume is not None:
+                name = self.cfg.render.default if self.cfg.render.default in renderers else renderers[0]
+                rv = {s: p for s, p in pages.items() if "review" in self._resume.get(s.name, set())}
+                lt = [(s, p) for s, p in pages.items()
+                      if "letter" in self._resume.get(s.name, set()) and s not in rv]
+                if rv:
+                    self._review_chunk(rv, renderers)
+                if lt:
+                    self._letter_chunk(lt, renderers, name)
+            else:
+                self._review_chunk(pages, renderers)
 
     def _review_chunk(self, pages: dict[Path, Page], renderers: list[str]) -> None:
         """그린 장들을 Claude CLI 로 검수한다. GPU 를 안 쓰므로 여러 장을 동시에 보내고(review.workers),
@@ -684,6 +808,14 @@ class Pipeline:
                 todo.append((src, page, rendered))
         if not todo:
             return
+        from .review import Budget, budget_ok, estimate_usd
+
+        ok, why = budget_ok(self.cfg, estimate_usd(self.cfg, len(todo)))
+        if not ok:
+            console.print(f"[yellow]! Claude 검수: {escape(why)} — {len(todo)}장 건너뜁니다[/yellow]")
+            for src, _, _ in todo:
+                self._mark(src, "review")
+            return
         if rc.extras:
             from .review import add_layout_candidates
 
@@ -699,6 +831,10 @@ class Pipeline:
         with ThreadPoolExecutor(max_workers=max(1, rc.workers)) as ex:
             results = list(ex.map(one, todo))
         for (src, page, _), res in zip(todo, results):
+            if res.error and (Budget.hit or res.error.startswith("건너뜀")):
+                self._mark(src, "review")         # 한도 때문에 못 했다: 번역은 그대로 두고 나중에 이어서
+                console.print(f"[cyan]{escape(src.name)}[/cyan] [yellow]Claude 검수 못 함(한도)[/yellow]")
+                continue
             n = apply_review(self.cfg, page, res, original=src)
             line = usage_line(res.usage)
             console.print(f"[cyan]{escape(src.name)}[/cyan] " + escape(line or "Claude 검수")
@@ -742,6 +878,15 @@ class Pipeline:
             jobs.append((src, page, rs, original, erased))
         if not jobs:
             return
+        from .review import Budget, budget_ok
+
+        rounds = max(1, self.cfg.review.letter_rounds)
+        ok, why = budget_ok(self.cfg, 0.06 * rounds * len(jobs))
+        if not ok:
+            console.print(f"[yellow]! 손글씨 식자: {escape(why)} — {len(jobs)}장 건너뜁니다[/yellow]")
+            for src, *_ in jobs:
+                self._mark(src, "letter")
+            return
         emit("stage", name="Claude 식자")
         console.print(f"[magenta]손글씨 식자 {len(jobs)}장 ({sum(len(j[2]) for j in jobs)}곳)[/magenta]")
 
@@ -753,6 +898,8 @@ class Pipeline:
         with ThreadPoolExecutor(max_workers=max(1, self.cfg.review.workers)) as ex:
             outs = list(ex.map(one, jobs))
         for (src, page, rs, _, _), (svg, usages, err) in zip(jobs, outs):
+            if svg is None and Budget.hit:
+                self._mark(src, "letter")
             if svg is None:
                 page.warnings.append(f"검수: 손글씨 식자 실패 — {err}")
                 console.print(f"  [yellow]! {escape(src.name)} 손글씨 식자 실패: {escape(err)}[/yellow]")
@@ -786,6 +933,8 @@ class Pipeline:
             for name in renderers:
                 dest = self.render_path(src, name)
                 dest.parent.mkdir(parents=True, exist_ok=True)
+                if src in self._covered and dest.exists():
+                    continue                    # Claude 가 다시 그린 표지는 원본으로 덮지 않는다
                 shutil.copy2(src, dest)
             return None
         if rerender:

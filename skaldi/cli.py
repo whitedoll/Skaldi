@@ -19,7 +19,7 @@ from pathlib import Path
 
 from .config import load_config
 from .export import export_result
-from .pipeline import Pipeline
+from .pipeline import Pipeline, ClaudeBudgetError
 from .progress import emit
 from .render import resolve_names
 
@@ -99,6 +99,12 @@ def main(argv: list[str] | None = None) -> int:
                     help="효과음·신음 손글씨 변환: Claude 검수 때 효과음·신음·외침도 번역할지 가려 붓펜 손글씨로 다시 그린다"
                          "(--no-sfx 면 대사·나레이션만). "
                          "주지 않으면 설정 파일의 review.extras")
+    ap.add_argument("--letter-rounds", type=int, default=None,
+                    help="손글씨 식자를 그린 뒤 보여 주고 고치게 하는 횟수(기본 1, 2 면 사용량 약 2배). 주지 않으면 review.letter_rounds")
+    ap.add_argument("--claude-max-usage", type=float, default=None,
+                    help="Claude 5시간·주간 사용률이 이 %% 를 넘을 것 같으면 Claude 단계를 시작하지 않거나 멈춘다(기본 90, 0 이면 끔)")
+    ap.add_argument("--claude-resume", action="store_true",
+                    help="한도 때문에 못 한 Claude 단계(검수·손글씨·표지)만 이어서 한다(작업 폴더의 claude_pending.json)")
     ap.add_argument("--review-model", default=None,
                     help="검수에 쓸 Claude 모델 (sonnet | opus | haiku). 주지 않으면 review.model")
     ap.add_argument("--export-only", action="store_true",
@@ -120,6 +126,12 @@ def main(argv: list[str] | None = None) -> int:
         cfg.review.model = args.review_model
     if args.sfx is not None:
         cfg.review.extras = args.sfx
+    if args.letter_rounds is not None:
+        cfg.review.letter_rounds = max(1, args.letter_rounds)
+    if args.claude_max_usage is not None:
+        cfg.review.max_usage_pct = args.claude_max_usage
+    if args.claude_resume:
+        args.rerender = True
     if args.cover is not None:
         cfg.cover.enabled = args.cover
     if args.vertical_text is not None:
@@ -145,6 +157,7 @@ def main(argv: list[str] | None = None) -> int:
     # 평소에는 결과만 남기고 중간 산출물(src·json·clean)은 지운다. --debug 면 작업 폴더를 그대로 두고,
     # --rerender 는 그 작업 폴더의 JSON 을 읽어야 하므로 역시 둔다.
     pipe = Pipeline(cfg, out_dir=args.out, debug=args.debug, keep_work=args.debug or args.rerender)
+    pipe.resume = args.claude_resume
     total = len(args.inputs)
     emit("plan", total=total, renderers=renderers)
     failed = 0
@@ -155,9 +168,13 @@ def main(argv: list[str] | None = None) -> int:
             if total > 1:
                 print(f"\n=== [{i + 1}/{total}] {target} ===", flush=True)
             if is_archive:
-                pipe.run_archive(target, renderers, rerender=args.rerender, force=args.force,
-                                 files=[Path(f) for f in args.files] if args.files else None,
-                                 export_renderer=args.export)
+                try:
+                    pipe.run_archive(target, renderers, rerender=args.rerender, force=args.force,
+                                     files=[Path(f) for f in args.files] if args.files else None,
+                                     export_renderer=args.export)
+                except ClaudeBudgetError as e:
+                    print(f"! {e}", flush=True)
+                    failed += 1
                 continue
             if not target.is_dir():
                 print(f"입력 폴더가 없습니다: {target}", file=sys.stderr)
@@ -165,8 +182,13 @@ def main(argv: list[str] | None = None) -> int:
                 continue
             files = [target / f for f in args.files] if args.files else None
             # --out 을 직접 주면 그 경로를 그대로 쓴다 (이름을 덧붙이지 않음)
-            result = pipe.run_dir(target, renderers, rerender=args.rerender, force=args.force, files=files,
-                                  out_dir=args.out, as_zip=args.zip, export_renderer=args.export)
+            try:
+                result = pipe.run_dir(target, renderers, rerender=args.rerender, force=args.force, files=files,
+                                      out_dir=args.out, as_zip=args.zip, export_renderer=args.export)
+            except ClaudeBudgetError as e:
+                print(f"! {e}", flush=True)
+                failed += 1
+                continue
             print(f"→ {result}", flush=True)
     finally:
         pipe.close()
