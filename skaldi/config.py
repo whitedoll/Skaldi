@@ -214,8 +214,11 @@ class ReviewCfg(BaseModel):
                                         # 영역(효과음·판독 불일치)과 분할 모델이 잡은 놓친 글자까지 검수해 번역할 외침·신음은
                                         # 붓펜 손글씨로 그린다(lettering.py). 끄면 대사·나레이션만 검수한다
     find_missed: bool = True            # 어느 상자에도 안 든 글자를 Claude 가 찾아 보탠다
-    letter_rounds: int = 2              # 손글씨 SVG 를 그린 뒤 보여 주고 고치게 하는 횟수(1 이면 한 번 그리고 끝).
-                                        # 한 번만 그리면 남은 원문 획 위에 겹쳐 그려 읽기 어려운 곳이 있었다(nashio 20쪽)
+    letter_rounds: int = 1              # 손글씨 SVG 를 그린 뒤 보여 주고 고치게 하는 횟수(1 이면 한 번 그리고 끝, 기본).
+                                        # 2 면 장마다 Claude 호출이 하나 늘어 사용량이 약 2배(GUI·CLI --letter-rounds)
+    max_usage_pct: float = 90           # 5시간·주간 사용률이 이를 넘을 것 같으면 Claude 단계를 시작하지 않거나 멈춘다(0 이면 끔)
+    usd_per_pct: float = 0.30           # 사용률 1%p 에 드는 금액 어림(API 정가 기준, Pro 실측 0.30~0.35). 작업 중 실측으로 바뀐다
+    week_ratio: float = 0.25            # 5시간 1%p 가 주간에서는 이만큼 움직인다(어림)
     letter_lama_size: int = 1024        # 손글씨로 다시 그릴 자리를 지울 때 페이지 긴 변
     letter_reference: str = "refs/lettering_ref.webp"   # 따라 할 식자 예시 그림(없으면 안 보낸다). 마음에 드는 한국어판
                                         # 효과음 식자 페이지를 넣어 두면 그 느낌을 따른다
@@ -231,7 +234,9 @@ class CoverCfg(BaseModel):
     model: str = "sonnet"               # nashio 3권 시험: sonnet 이 opus 보다 나았다(opus 는 배지를 덮었고 2.5배 비쌌다)
     effort: str = ""
     rounds: int = 2                     # 그린 결과를 보여 주고 고치게 하는 횟수(1 이면 한 번 그리고 끝). 회당 sonnet 약 $0.06
-    min_area: float = 0.02              # 분할 모델 글자 중 상자가 페이지의 이 비율 이상인 것만 제목으로 지운다(작가명 등은 둔다)
+                                        # (표지는 한 장뿐이라 2회를 기본으로 둔다)
+    min_area: float = 0.005             # 분할 모델 글자 중 상자가 페이지의 이 비율 이상인 것만 지우고 다시 그린다. 0.02 면 부제 줄이
+                                        # 따로 잡힐 때 빠졌다(shuumatsu 표지). 그림 속 작은 글자·작가명은 이보다 작다
     lama_size: int = 1024               # 지울 때 페이지 긴 변. 제목처럼 큰 자리는 줄여 메워야 얼룩이 덜 남는다
     lama_feather: int = 3
     image_long_side: int = 1568         # Claude 에 보내는 이미지 긴 변

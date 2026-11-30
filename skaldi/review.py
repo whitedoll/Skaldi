@@ -162,6 +162,77 @@ def _colors_plausible(img, box: list[int], fill: list[int]) -> bool:
     return True
 
 
+class Budget:
+    """구독 사용 한도 관리. claude CLI 가 알려 주는 5시간·주간 사용률(LIMITS)과 지금까지 쓴 금액(API 정가 기준)으로
+    앞으로 쓸 양을 어림해, review.max_usage_pct 를 넘을 것 같으면 Claude 단계를 멈춘다. 한도 오류를 한 번 만나면 그 뒤
+    호출은 하지 않는다(shuumatsu: 5시간 한도에 걸린 뒤에도 9번을 더 불러 모두 실패했다)."""
+
+    hit = ""            # 멈춘 이유(비었으면 계속)
+
+    @classmethod
+    def reset(cls) -> None:
+        cls.hit = ""
+
+
+def _usage_pct() -> tuple[float | None, float | None]:
+    """마지막으로 알려진 (5시간, 주간) 사용률(%)."""
+    if not LIMITS:
+        return None, None
+    last = max(LIMITS, key=lambda d: d["time"])
+    f, w = last.get("five_hour"), last.get("seven_day")
+    return (f * 100 if f is not None else None), (w * 100 if w is not None else None)
+
+
+def usd_per_pct(cfg: Config) -> float:
+    """사용률 1%p 에 드는 금액(API 정가 기준). 이번 작업에서 2%p 이상 움직였으면 그 실측을, 아니면 설정값."""
+    pts = [d for d in LIMITS if d.get("five_hour") is not None and "cost" in d]
+    if len(pts) >= 2:
+        a, b = min(pts, key=lambda d: d["time"]), max(pts, key=lambda d: d["time"])
+        dp = (b["five_hour"] - a["five_hour"]) * 100
+        if dp >= 2:
+            return max(0.05, (b["cost"] - a["cost"]) / dp)
+    return cfg.review.usd_per_pct
+
+
+def probe(cfg: Config) -> None:
+    """사용률을 아직 모르면 아주 작은 호출(haiku, 1원 미만)로 알아 온다."""
+    if LIMITS:
+        return
+    call_claude(cfg, [{"type": "text", "text": "1+1? 숫자만"}], {"type": "object", "properties": {"a": {"type": "string"}},
+                "required": ["a"]}, model="haiku", timeout=60, stage="Claude 한도 확인")
+
+
+def budget_ok(cfg: Config, est_usd: float) -> tuple[bool, str]:
+    """est_usd 만큼 더 써도 한도(review.max_usage_pct)를 넘지 않을 것 같은가. (가능, 설명)."""
+    if Budget.hit:
+        return False, Budget.hit
+    limit = cfg.review.max_usage_pct
+    if limit <= 0:
+        return True, ""
+    probe(cfg)
+    five, week = _usage_pct()
+    if five is None:
+        return True, "사용률을 알 수 없어 그대로 진행"
+    add = est_usd / usd_per_pct(cfg)
+    if five + add > limit:
+        return False, f"5시간 사용률 {five:.0f}% + 예상 {add:.0f}%p 가 한도 {limit:.0f}% 를 넘는다"
+    if week is not None and week + add * cfg.review.week_ratio > limit:
+        return False, f"주간 사용률 {week:.0f}% 가 한도 {limit:.0f}% 에 가깝다"
+    return True, f"5시간 {five:.0f}% → 예상 {five + add:.0f}%"
+
+
+def estimate_usd(cfg: Config, pages: int, cover: bool = False) -> float:
+    """pages 장을 검수(·손글씨)하는 데 드는 금액 어림(API 정가 기준). shuumatsu 41장 실측으로 맞춘 값."""
+    rc = cfg.review
+    per = 0.065 + (0.035 * max(1, rc.letter_rounds) if rc.extras else 0.0)
+    return pages * per + (0.07 * max(1, cfg.cover.rounds) if cover else 0.0)
+
+
+def _is_limit_error(text: str) -> bool:
+    t = (text or "").lower()
+    return "hit your" in t or "usage limit" in t or "rate limit" in t or "limit · resets" in t
+
+
 def _hex(s: Any) -> list[int] | None:
     s = str(s or "").strip().lstrip("#")
     if len(s) != 6:
@@ -290,6 +361,8 @@ def call_claude(cfg: Config, content: list[dict[str, Any]], schema: dict[str, An
     """claude -p 한 번(도구 없이 한 턴, 이미지는 content 에 바로 싣는다). (JSON 답, 토큰·비용, 오류 문구).
 
     토큰·비용은 TOKENS 에, 구독 사용률은 LIMITS 에 기록한다. 검수와 표지(cover.py)가 함께 쓴다."""
+    if Budget.hit:
+        return None, {}, f"건너뜀 — {Budget.hit}"
     msg = {"type": "user", "message": {"role": "user", "content": content}}
     cmd = [shutil.which(cfg.review.command) or cfg.review.command, "-p", "--input-format", "stream-json",
            "--output-format", "stream-json", "--verbose", "--tools", "", "--no-session-persistence",
@@ -308,8 +381,6 @@ def call_claude(cfg: Config, content: list[dict[str, Any]], schema: dict[str, An
         return None, {}, f"claude 를 실행하지 못함: {e}"
     secs = time.time() - t0
     lim = _limits(p.stdout)
-    if lim:
-        LIMITS.append(lim)
     ev = _result_event(p.stdout)
     if ev is None:
         return None, {}, f"결과 없음 (종료 코드 {p.returncode}): {(p.stderr or p.stdout)[-300:].strip()}"
@@ -332,8 +403,14 @@ def call_claude(cfg: Config, content: list[dict[str, Any]], schema: dict[str, An
     TOKENS.add(name, usage["input"] + usage["cache_write"] + usage["cache_read"], usage["output"], n_img, secs,
                cost_usd=usage["cost_usd"], backend="claude", cache_read=usage["cache_read"],
                cache_write=usage["cache_write"], thinking=usage["thinking"], page=page, stage=stage)
+    if lim:
+        lim["cost"] = TOKENS.cost("claude")
+        LIMITS.append(lim)
     if ev.get("is_error"):
-        return None, usage, f"claude 오류: {str(ev.get('result') or ev.get('subtype'))[:300]}"
+        msg_ = str(ev.get('result') or ev.get('subtype'))[:300]
+        if _is_limit_error(msg_):
+            Budget.hit = f"사용 한도에 걸림: {msg_[:120]}"
+        return None, usage, f"claude 오류: {msg_}"
     data = ev.get("structured_output")
     if not isinstance(data, dict):
         try:

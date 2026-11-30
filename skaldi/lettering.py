@@ -46,6 +46,8 @@ _PROMPT = """일본 만화 한 페이지의 외침·신음·효과음 글자를 
 조각(앞에 영역 번호를 적었다){ref_note}. SVG 는 원래 크기 좌표로 그린다.
 
 목표: 반듯한 글꼴로 '쓴' 느낌이 아니라 붓펜으로 빠르게 '그린' 손글씨 느낌. 원본 조각의 흐름·크기·기울기를 따른다.
+- style 이 plain 인 영역(원문이 인쇄체 — 후기·설명문 같은 긴 글)은 손글씨로 쓰지 않는다: 'NanumSquareRound'(400)로 원문처럼
+  반듯하게 여러 줄로, 원문 글자 크기로 쓴다(기울기·크기 변화 없이). 아래 붓·크기 변화 규칙은 그 밖의 영역에만 쓴다.
 - 글꼴은 모두 'Nanum Brush Script'(붓펜 손글씨)로 통일한다. 이 글꼴은 획이 가늘다 — 굵은 원문이면 같은 색 stroke(글자
   크기의 4~8%, stroke-linejoin round)를 채움 아래에 깔아 획을 두껍게 한다. ♡ 는 이 글꼴에 없으니 ♡ 만 'Jua' 로 쓴다.
   거칠기 필터(feTurbulence·feDisplacementMap)는 쓰지 않는다 — 획이 부서져 읽기 어려웠다.
@@ -66,7 +68,8 @@ SVG 규칙:
 - <svg xmlns="http://www.w3.org/2000/svg" width="{w}" height="{h}" viewBox="0 0 {w} {h}">. 배경은 투명(배경 사각형 금지).
 - font-family 는 아래 글꼴만 쓴다:
 {fonts}
-- transform(rotate/skewX/scale), <textPath>, 그림자 filter 는 써도 된다.
+- transform(rotate/skewX/scale), <textPath>, 그림자 filter 는 써도 된다(기울기는 -25~25° 안에서만).
+- 세로로 쓸 수밖에 없는 자리(좁고 긴 띠 등)는 글자를 하나씩 위에서 아래로 쌓아 쓴다 — 글자마다 따로 <text> 를 두고 글자는 모두 똑바로 세운다. 가로줄을 rotate(90)·rotate(-90) 로 눕혀 옆으로 읽게 만들면 안 된다.
 - <image>, 외부 파일·URL, <script>, <foreignObject> 금지.
 JSON 으로만 답한다: svg(SVG 전체), notes(한두 문장)."""
 
@@ -185,9 +188,57 @@ def _pair(a: Image.Image, b: Image.Image) -> Image.Image:
     return out
 
 
+_SIDEWAYS = __import__("re").compile(r"rotate\(\s*[-+]?(?:9\d|8[5-9]|2[67]\d)(?:\.\d+)?(?![\d.])")
+
+
+def sideways(svg: str) -> bool:
+    """글줄을 90° 가까이 눕혀 옆으로 읽게 만든 곳이 있는가(세로쓰기는 글자를 세워 쌓아야 한다)."""
+    return bool(_SIDEWAYS.search(svg or ""))
+
+
+FIX_SIDEWAYS = ("고칠 것: 글줄을 rotate 로 90° 가까이 눕혀 옆으로 읽게 쓴 곳이 있다. 세로로 써야 하는 자리는 글자를 하나씩 "
+                "위에서 아래로 쌓고 글자는 모두 똑바로 세운다(글자마다 따로 <text>). rotate 는 -25~25° 안에서만 쓴다. "
+                "고친 SVG 전체를 다시 낸다(같은 규칙). 지난 SVG:\n")
+
+
+def is_plain(r: Region) -> bool:
+    """원문이 인쇄체 긴 글(후기·설명문)인가. 이런 것은 손글씨로 그리면 읽기 어렵다(shuumatsu 41쪽 후기를 붓으로 그렸다).
+    Claude 에게 '반듯하게 쓰라'고만 하면 무시하고 붓으로 그려서, 여기서 직접 그린다."""
+    return r.style != "hand" and r.weight != "bold" and len(r.text_ko) >= 12
+
+
+def _xml(s: str) -> str:
+    return s.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+
+
+def plain_svg(cfg: Config, rs: list[Region], w: int, h: int) -> str:
+    """인쇄체 긴 글을 둥근 고딕으로 원문 자리에 반듯하게 줄바꿈해 쓴 SVG 조각(<g>). 원문이 왼쪽 맞춤이라 왼쪽에 붙인다."""
+    from .textfit import fit_text
+
+    font_path = str(cfg.abs(Path("fonts/NanumSquareRoundR.ttf")))
+    out = []
+    for r in rs:
+        x1, y1, x2, y2 = r.box
+        bw, bh = max(10, x2 - x1), max(10, y2 - y1)
+        base = int(r.glyph_px or r.src_font_size or 40)
+        size, lines, _ = fit_text(r.text_ko, font_path, bw, bh, base, max(10, base // 2), 1.4)
+        fill = "#%02x%02x%02x" % tuple(r.color_fix) if r.color_fix else "#000000"
+        rows = "".join(f'<text x="{x1}" y="{y1 + int(size * (1.1 + 1.4 * i))}">{_xml(ln)}</text>'
+                       for i, ln in enumerate(lines))
+        out.append(f'<g font-family="NanumSquareRound" font-weight="400" font-size="{size}" fill="{fill}">{rows}</g>')
+    return "".join(out)
+
+
+def _merge(svg: str | None, extra: str, w: int, h: int) -> str:
+    if not svg:
+        return f'<svg xmlns="http://www.w3.org/2000/svg" width="{w}" height="{h}" viewBox="0 0 {w} {h}">{extra}</svg>'
+    i = svg.rfind("</svg>")
+    return svg[:i] + extra + svg[i:] if i >= 0 else svg
+
+
 def design(cfg: Config, src: Path, original: Image.Image, erased: Image.Image, rs: list[Region],
            log=print) -> tuple[str | None, list[dict[str, Any]], str]:
-    """Claude 에게 SVG 를 받는다. (SVG 또는 None, 회차별 토큰, 오류).
+    """SVG 를 만든다. 인쇄체 긴 글은 직접, 나머지는 Claude 에게. (SVG 또는 None, 회차별 토큰, 오류).
 
     페이지 전체는 줄여 보내므로 효과음 획의 모양이 뭉개진다. 영역마다 원본 조각을 크게 따로 붙이고, 사람이 고른 참고 식자
     예시(review.letter_reference)가 있으면 그것도 붙인다 — 예시가 있으니 말랑한 손글씨 느낌이 바로 나왔다(nashio 20쪽)."""
@@ -195,6 +246,11 @@ def design(cfg: Config, src: Path, original: Image.Image, erased: Image.Image, r
 
     rc = cfg.review
     w, h = original.size
+    plain = [r for r in rs if is_plain(r)]
+    rs = [r for r in rs if not is_plain(r)]
+    extra = plain_svg(cfg, plain, w, h) if plain else ""
+    if not rs:
+        return _merge(None, extra, w, h), [], ""
     scale = min(1.0, rc.image_long_side / max(w, h))
     hx = lambda v: "#%02x%02x%02x" % tuple(v) if v else None   # noqa: E731
     listing = [{"id": r.id, "box": r.box, "ja": r.text_ja, "ko": r.text_ko,
@@ -237,7 +293,16 @@ def design(cfg: Config, src: Path, original: Image.Image, erased: Image.Image, r
         if err or not new or not new.get("svg"):
             break
         svg = new["svg"]
-    return svg, usages, ""
+    if sideways(svg):                              # 눕힌 글줄은 한 번 더 고치게 한다(규칙을 줘도 가끔 어긴다)
+        log("  눕혀 쓴 글줄이 있어 한 번 더 고칩니다")
+        new, usage, err = call_claude(cfg, [_image_block(original, rc.image_long_side),
+                                            {"type": "text", "text": FIX_SIDEWAYS + svg}], _SCHEMA, model=rc.model,
+                                      effort=rc.effort, timeout=rc.timeout, page=src.name, stage=STAGE)
+        if usage:
+            usages.append(usage)
+        if not err and new and new.get("svg"):
+            svg = new["svg"]
+    return _merge(svg, extra, w, h) if extra else svg, usages, ""
 
 
 def apply_cached(cfg: Config, eraser, original: Image.Image, rendered: Image.Image, page: Page) -> Image.Image | None:
