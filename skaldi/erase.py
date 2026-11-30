@@ -796,11 +796,29 @@ class Eraser:
         self._lama = None
 
     def _lama_model(self):
+        """지우기 모델. lama_large(만화용, 기본) 또는 big_lama(simple-lama-inpainting, 예전 기본)."""
         if self._lama is None:
-            from simple_lama_inpainting import SimpleLama
+            if self.cfg.erase.lama_model == "big_lama":
+                from simple_lama_inpainting import SimpleLama
 
-            self._lama = SimpleLama()
+                simple = SimpleLama()
+                self._lama = lambda img, mask: np.array(
+                    simple(Image.fromarray(img), Image.fromarray(mask)).convert("RGB"))
+            else:
+                from .lama import LamaLarge, weights_path
+
+                self._lama = LamaLarge(weights_path(self.cfg.abs(self.cfg.paths.models_dir),
+                                                    self.cfg.erase.lama_repo))
         return self._lama
+
+    def _run_size(self) -> int:
+        """LaMa 를 돌릴 페이지 긴 변(0 이면 원래 크기).
+
+        lama_size(흔히 1024)는 big-lama 가 큰 자리에서 원문 글자를 유령처럼 남겨서 줄여 돌리던 우회책이다.
+        lama_large 는 그 문제가 없고 줄이면 흐려지기만 해서, 언제나 lama_large_size(2048) 까지 원래대로 돌린다.
+        표지·손글씨 자리처럼 잠깐 lama_size 를 바꾸는 곳도 lama_large 에서는 이 값을 따른다."""
+        e = self.cfg.erase
+        return e.lama_large_size if e.lama_model != "big_lama" else e.lama_size
 
     def clean(self, image: Image.Image, page: Page) -> Image.Image:
         """모든 render 대상 영역의 원문을 지운 이미지를 돌려준다."""
@@ -939,8 +957,29 @@ class Eraser:
 
         예전에는 덧댄 결과를 cv2.resize 로 원래 크기에 맞췄다. 그러면 페이지 크기가 8의 배수가 아닐 때
         지우지 않은 곳까지 페이지 전체가 몇 px 늘어나 흐려지고 어긋났다."""
+        import torch
+
         h, w = mask.shape
-        out = np.array(self._lama_model()(Image.fromarray(img), Image.fromarray(mask)).convert("RGB"))
+        model = self._lama_model()
+        try:
+            out = model(img, mask)
+        except torch.cuda.OutOfMemoryError:
+            # Ollama 가 VRAM 을 쥐고 있으면 큰 페이지에서 모자랄 수 있다. 긴 변 1024 로 줄여 한 번 더 하고
+            # (그 호출이 또 모자라면 거기서 CPU 로 넘어간다), 이미 1024 이하면 바로 CPU 로 한다(느리지만 끝은 난다)
+            torch.cuda.empty_cache()
+            if max(h, w) > 1024:
+                s = 1024 / max(h, w)
+                sw, sh = max(8, round(w * s)), max(8, round(h * s))
+                small_m = (cv2.resize(mask, (sw, sh), interpolation=cv2.INTER_AREA) > 0).astype(np.uint8) * 255
+                small = self._lama_run(cv2.resize(img, (sw, sh), interpolation=cv2.INTER_AREA), small_m)
+                return cv2.resize(small, (w, h), interpolation=cv2.INTER_CUBIC)
+            if not hasattr(model, "to"):
+                raise
+            model.to("cpu")
+            try:
+                out = model(img, mask)
+            finally:
+                model.to("cuda")
         if out.shape[0] < h or out.shape[1] < w:
             return cv2.resize(out, (w, h))
         return out[:h, :w]
@@ -967,7 +1006,8 @@ class Eraser:
         (Hayashi 0043쪽), 잘라도 원래 해상도면 005쪽 얼룩이 그대로였다."""
         e = self.cfg.erase
         h, w = mask.shape
-        scale = e.lama_size / max(h, w) if e.lama_size > 0 else 1.0
+        size = self._run_size()
+        scale = size / max(h, w) if size > 0 else 1.0
         if scale < 1.0:
             sw, sh = max(8, round(w * scale)), max(8, round(h * scale))
             # 마스크는 면적 평균 뒤 0 초과를 모두 넣는다 — 줄이면서 가는 획이 빠지지 않게(조금 두꺼워지는 쪽)

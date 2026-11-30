@@ -256,7 +256,9 @@ uv run python -m skaldi "book.zip" --config config_book.yaml
 | `erase.widen_bubbles` | false | 좁은 말풍선을 넓혀 글자를 키운다(원본 말풍선 모양이 바뀐다) |
 | `render.free_vertical` | vertical | 말풍선 밖 긴 세로 글: `vertical`(세로로) / `horizontal`(근처를 조금 넓혀 가로로) / `off`(높이의 0.6배까지 넓혀 가로로) |
 | `erase.free_halo` | keep | 그림 위 흰 외곽선 글씨: `keep`(띠는 두고 글자만 덮음) / `lama`(띠까지 지움) |
-| `erase.lama_size` | 0 | LaMa 를 돌릴 페이지 긴 변. 1024 쯤으로 줄이면 두꺼운 자리에서 흰 얼룩·회색 줄이 덜 남는다. 0이면 원래 크기 |
+| `erase.lama_model` | lama_large | 글자 지우기 모델. `lama_large`(만화·애니로 더 학습한 LaMa, 망점·선·말풍선 테두리를 이어 메운다) / `big_lama`(예전 기본, 일반 사진용) |
+| `erase.lama_large_size` | 2048 | `lama_large` 를 돌릴 페이지 긴 변 상한. 이보다 큰 페이지만 줄여 돌린다 |
+| `erase.lama_size` | 0 | (`big_lama` 일 때만) LaMa 를 돌릴 페이지 긴 변. 1024 쯤으로 줄이면 두꺼운 자리에서 흰 얼룩·회색 줄이 덜 남는 대신 메운 자리가 흐려진다. 0이면 원래 크기 |
 | `layout.enabled` | true | 말풍선·글자·효과음 분할 모델 사용(장당 +2.4초) |
 | `layout.fill_missed` | auto | 탐지기가 통째로 놓친 대사(말풍선 밖 세로 글 등)를 분할 모델로 찾아 보탠다. 손글씨 효과음도 대사로 잡혀 번역될 수 있어 `auto` 는 가로쓰기를 켰을 때만 켠다. `true`/`false` 로 고정할 수 있다 |
 | `perf.batch_pages` | 4 | 이만큼씩 묶어 탐지·OCR → 번역 → 그리기 순서로 돈다. 1이면 한 장씩(느림) |
@@ -289,3 +291,4 @@ uv run python -m skaldi "book.zip" --config config_book.yaml
 - Gemini 백엔드(`--backend gemini`)는 번역 전용이다. 무료 등급은 입력이 구글 제품 개선에 쓰이고, 성인물 입력은 약관 위반이다.
 - 생성 렌더러(AnyText, Qwen)는 글자 정확도가 Pillow보다 낮다. 비교용으로 둔 것이다. Qwen은 말풍선 하나에 약 1분(`qwen.crop_size` 768 기준, 1024면 약 8분) 걸리고 첫 실행에 ComfyUI 기동·모델 적재로 2~3분이 더 붙는다.
 - 분할 모델(koharu)은 Manga109로 학습된 학술·비상업 용도 모델이다.
+- 지우기 모델 `lama_large` 가중치(dreMaz/AnimeMangaInpainting)는 MIT, 그 바탕인 LaMa 와 `skaldi/lama.py` 의 신경망 구조는 Apache-2.0 이다. 자세한 고지는 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
