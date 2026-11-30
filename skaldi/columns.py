@@ -52,14 +52,41 @@ class Column:
     halo: tuple[int, int, int] | None = None   # 글자 바로 둘레의 색(흰 외곽선을 두른 글씨면 흰색)
 
 
+DARK_BG = 0.5           # 크롭에서 아주 어두운 픽셀(밝기 40 미만)이 이만큼 넘고
+DARK_BG_MID = 0.15      # 중간 회색(40~215)이 이만큼 안 되면 평평한 검은 바탕으로 보고 반대로도 재 본다
+DARK_BG_WIN = 1.5       # 반대로 잰 글자 크기가 이 배를 넘을 때만 그쪽을 믿는다
+
+
 def find_columns(rgb: np.ndarray) -> tuple[list[Column], float]:
-    """세로쓰기 글자 크롭(RGB 배열)의 열 목록(왼쪽→오른쪽)과 글자 크기(px). 못 찾으면 ([], 0)."""
+    """세로쓰기 글자 크롭(RGB 배열)의 열 목록(왼쪽→오른쪽)과 글자 크기(px). 못 찾으면 ([], 0).
+
+    기본은 '어두운 픽셀 = 글자'다. 검은 바탕의 흰 글자에서는 바탕이 큰 덩어리로 빠지고 흰 획 사이에 갇힌
+    검은 틈(あ·の·口 의 속)만 남아, 그 틈이 열처럼 늘어서 글자 크기가 1/4 로 잡혔다(Sei Shoujo Gakuen 2
+    011쪽: 45px 글자가 9px → 번역문 12px). 그래서 크롭이 평평한 검은 바탕이면 '밝은 픽셀 = 글자'로도 재 보고,
+    그쪽 글자 크기가 뚜렷이 크면 그것을 쓴다. 이때 열의 rgb 는 흰 글자색, halo 는 검은 바탕색이 된다.
+
+    회색 그림 위에서는 반대로 재면 밝은 그림 조각을 글자로 잡아 틀리므로(옛 결과 52 작품 비교: 그림 위
+    효과음·나레이션 수십 곳이 5~13px 로 잡혔다) 평평한 검은 바탕에서만 한다. 검은 말풍선 위의 '흰 외곽선
+    두른 검은 글씨'는 원래 방식이 맞게 잰다(Shamidou 12쪽: 37px). 반대로 재면 흰 외곽선이 세로로 이어진
+    긴 덩어리가 되므로, 반대쪽은 넓이 가중 없이 개수 기준으로만 글자 크기를 잡고 크롭 폭보다 큰 값은 버린다."""
     h, w = rgb.shape[:2]
     if h < 16 or w < 8:
         return [], 0.0
     a = rgb.astype(np.float32)
     lum = 0.299 * a[..., 0] + 0.587 * a[..., 1] + 0.114 * a[..., 2]
-    n, lab, st, _ = cv2.connectedComponentsWithStats((lum < INK_LUM).astype(np.uint8), connectivity=8)
+    cols, g = _find_columns(rgb, lum < INK_LUM)
+    if (lum < 40).mean() >= DARK_BG and ((lum >= 40) & (lum < 215)).mean() <= DARK_BG_MID:
+        cols2, g2 = _find_columns(rgb, lum > 255 - INK_LUM, area_weighted=False)
+        if cols2 and g2 <= 0.9 * w and (not cols or g2 > DARK_BG_WIN * g):
+            return cols2, g2
+    return cols, g
+
+
+def _find_columns(rgb: np.ndarray, ink: np.ndarray, area_weighted: bool = True) -> tuple[list[Column], float]:
+    """ink(글자로 볼 픽셀 bool 마스크) 기준으로 find_columns 를 한다. 바탕은 ink 가 아닌 픽셀이다.
+    area_weighted=False 면 글자 크기를 조각 개수 기준 80 백분위로만 잡는다(망점 보정을 하지 않는다)."""
+    h, w = rgb.shape[:2]
+    n, lab, st, _ = cv2.connectedComponentsWithStats(ink.astype(np.uint8), connectivity=8)
     comps = []
     for i in range(1, n):
         x, y, cw, ch, area = (int(v) for v in st[i])
@@ -70,7 +97,8 @@ def find_columns(rgb: np.ndarray) -> tuple[list[Column], float]:
         comps.append((x, y, cw, ch, area, i))
     if len(comps) < 4:
         return [], 0.0
-    g = comp_glyph_size([max(c[2], c[3]) for c in comps], [c[4] for c in comps])
+    sizes = [max(c[2], c[3]) for c in comps]
+    g = comp_glyph_size(sizes, [c[4] for c in comps]) if area_weighted else float(np.percentile(sizes, 80))
     comps = [c for c in comps if 0.2 * g <= max(c[2], c[3]) <= 1.6 * g]
     if not comps:
         return [], 0.0
@@ -103,7 +131,7 @@ def find_columns(rgb: np.ndarray) -> tuple[list[Column], float]:
         glyph = np.isin(lab, [c[5] for c in big])
         px = rgb[glyph]
         ring = cv2.dilate(glyph.astype(np.uint8), np.ones((3, 3), np.uint8),
-                          iterations=max(2, int(0.08 * g))).astype(bool) & ~glyph & (lum >= INK_LUM)
+                          iterations=max(2, int(0.08 * g))).astype(bool) & ~glyph & ~ink
         halo = tuple(int(v) for v in np.median(rgb[ring], axis=0)) if ring.sum() >= 20 else None
         cols.append(Column(
             x1=min(c[0] for c in big), x2=max(c[0] + c[2] for c in big),
