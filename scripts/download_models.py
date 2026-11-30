@@ -56,9 +56,14 @@ def main() -> None:
                     local_dir=str(models / "koharu-layout"))
 
     print("[LaMa]")
-    from simple_lama_inpainting import SimpleLama
+    if cfg.erase.lama_model == "big_lama":
+        from simple_lama_inpainting import SimpleLama
 
-    SimpleLama()
+        SimpleLama()
+    else:
+        from skaldi.lama import weights_path
+
+        weights_path(models, cfg.erase.lama_repo)       # dreMaz/AnimeMangaInpainting (약 205MB)
 
     print("[AnyText 코드]")
     code = models / "anytext_code"

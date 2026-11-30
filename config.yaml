@@ -116,8 +116,12 @@ erase:
   widen_min_font_ratio: 0.8     # 기준 크기의 이 비율 이상으로 들어가면 넓히지 않음
   lama: true                    # 그림 위 글자 인페인팅
   lama_dilate: 8                # 인페인팅 마스크 팽창(px)
-  lama_size: 0                  # LaMa 를 돌릴 페이지 긴 변(px), 0이면 원래 크기. 1024 쯤으로 줄이면 두꺼운 자리에서
-                                # 흰 얼룩·회색 줄이 덜 남는다 (메운 자리만 원래 크기로 되돌려 붙인다)
+  lama_model: lama_large        # lama_large: 만화·애니로 더 학습한 LaMa(dreMaz/AnimeMangaInpainting, 처음 쓸 때 약 205MB 받음).
+                                # 망점·속도선·말풍선 테두리를 이어 메우고 큰 자리에서도 원문 글자가 비치지 않는다
+                                # | big_lama: 예전 기본(simple-lama-inpainting, 일반 사진용)
+  lama_large_size: 2048         # lama_large 를 돌릴 페이지 긴 변 상한(px). 이보다 큰 페이지만 줄여 돌린다
+  lama_size: 0                  # (big_lama 일 때만) LaMa 를 돌릴 페이지 긴 변(px), 0이면 원래 크기. 1024 쯤으로 줄이면
+                                # 두꺼운 자리에서 흰 얼룩·회색 줄이 덜 남는 대신 메운 자리가 흐려진다
   lama_feather: 0               # 메운 자리 경계를 이 폭(px)만큼 흐리게 섞는다 (0이면 딱 잘라 붙임)
   free_halo: keep               # 흰 외곽선 두른 말풍선 밖 세로 글: keep(외곽선 띠는 남기고 글자만 덮음)
                                 # | lama(띠까지 지움 — free_vertical: horizontal 일 때만 쓰인다)

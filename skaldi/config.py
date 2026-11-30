@@ -63,12 +63,16 @@ class EraseCfg(BaseModel):
     flood_tolerance: int = 40
     lama: bool = True
     lama_dilate: int = 8
+    lama_model: str = "lama_large"  # lama_large(만화용 LaMa, MIT 라이선스 가중치) | big_lama(simple-lama-inpainting)
+    lama_repo: str = "dreMaz/AnimeMangaInpainting"   # lama_large 가중치를 받을 Hugging Face 저장소
+    lama_large_size: int = 2048     # lama_large 를 돌릴 페이지 긴 변 상한. lama_size 는 big_lama 에만 쓰인다
     widen_bubbles: bool = True      # 번역문이 자연스럽게 안 들어가는 좁은 말풍선을 가로로 넓힌다
     widen_max_lines: int = 3        # 이 줄 수 이내로 들어가도록 넓힌다
     widen_max_ratio: float = 0.6    # 원래 폭 대비 최대 확장 비율
     widen_min_font_ratio: float = 0.8  # 이 비율 이상 크기로 들어가면 넓히지 않음
-    lama_size: int = 0              # LaMa 를 돌릴 페이지 긴 변(px). 0 이면 원래 크기. 1024 쯤으로 줄여 돌리면 흰 외곽선
-                                    # 띠처럼 두꺼운 자리에서 흰 얼룩·회색 줄이 덜 남는다(메운 자리만 원래 크기로 되돌려 붙임)
+    lama_size: int = 0              # (big_lama 일 때만) LaMa 를 돌릴 페이지 긴 변(px). 0 이면 원래 크기. 1024 쯤으로 줄여
+                                    # 돌리면 흰 외곽선 띠처럼 두꺼운 자리에서 흰 얼룩·회색 줄이 덜 남는다(메운 자리만 원래
+                                    # 크기로 되돌려 붙임). 대신 메운 자리가 흐려진다. lama_large 는 lama_large_size 를 쓴다
     lama_feather: int = 0           # 메운 자리와 원본의 경계를 이 폭(px)만큼 흐리게 섞는다 (0이면 딱 잘라 붙임)
     free_halo: str = "keep"         # 흰 외곽선을 두른 말풍선 밖 세로 글: keep(외곽선 띠는 두고 글자만 흰색으로 덮음)
                                     # | lama(외곽선 띠까지 LaMa 로 지움 — 가로로 다시 쓸 때 세로 띠가 남지 않는다)
@@ -219,7 +223,7 @@ class ReviewCfg(BaseModel):
     max_usage_pct: float = 90           # 5시간·주간 사용률이 이를 넘을 것 같으면 Claude 단계를 시작하지 않거나 멈춘다(0 이면 끔)
     usd_per_pct: float = 0.30           # 사용률 1%p 에 드는 금액 어림(API 정가 기준, Pro 실측 0.30~0.35). 작업 중 실측으로 바뀐다
     week_ratio: float = 0.25            # 5시간 1%p 가 주간에서는 이만큼 움직인다(어림)
-    letter_lama_size: int = 1024        # 손글씨로 다시 그릴 자리를 지울 때 페이지 긴 변
+    letter_lama_size: int = 1024        # (big_lama 일 때만) 손글씨로 다시 그릴 자리를 지울 때 페이지 긴 변
     letter_reference: str = "refs/lettering_ref.webp"   # 따라 할 식자 예시 그림(없으면 안 보낸다). 마음에 드는 한국어판
                                         # 효과음 식자 페이지를 넣어 두면 그 느낌을 따른다
     image_long_side: int = 1568         # 보내는 이미지 긴 변(px). 줄이면 입력 토큰이 준다
@@ -237,7 +241,7 @@ class CoverCfg(BaseModel):
                                         # (표지는 한 장뿐이라 2회를 기본으로 둔다)
     min_area: float = 0.005             # 분할 모델 글자 중 상자가 페이지의 이 비율 이상인 것만 지우고 다시 그린다. 0.02 면 부제 줄이
                                         # 따로 잡힐 때 빠졌다(shuumatsu 표지). 그림 속 작은 글자·작가명은 이보다 작다
-    lama_size: int = 1024               # 지울 때 페이지 긴 변. 제목처럼 큰 자리는 줄여 메워야 얼룩이 덜 남는다
+    lama_size: int = 1024               # (big_lama 일 때만) 지울 때 페이지 긴 변. 제목처럼 큰 자리는 줄여 메워야 얼룩이 덜 남는다
     lama_feather: int = 3
     image_long_side: int = 1568         # Claude 에 보내는 이미지 긴 변
     fonts_dir: str = "fonts"            # SVG 에 쓸 수 있는 글꼴(이 폴더의 ttf)
@@ -271,7 +275,8 @@ class Config(BaseModel):
         """말풍선 밖 긴 세로 글 가로쓰기를 켜고 끈다(GUI 체크박스·CLI --free-horizontal).
 
         켜면 함께 검증한 지우기 설정까지 맞춘다 — 가로로 쓰면서 흰 외곽선 띠를 남기면 세로 열 모양 얼룩이
-        남고(free_halo=lama), 원래 해상도로 메우면 두꺼운 띠 자리에 흰 얼룩·회색 줄이 남는다(lama_size 1024).
+        남고(free_halo=lama), 원래 해상도로 메우면 두꺼운 띠 자리에 흰 얼룩·회색 줄이 남는다(lama_size 1024 —
+        big_lama 일 때만 쓰인다. lama_large 는 원래 크기에서도 얼룩이 없어 lama_large_size 로 돈다).
         메운 자리 경계도 살짝 흐린다(lama_feather 2). 놓친 글 보충(layout.fill_missed: auto)도 이 스위치를 따른다.
         그래서 config.yaml 에 이 스위치만 켜면 예전 config_horizontal.yaml 프리셋과 같아진다.
         설정 파일에 이미 다른 값을 적어 두었으면 그 값을 따른다. 끄면 쓰기 방식만 세로로 되돌린다."""

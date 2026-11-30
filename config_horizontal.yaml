@@ -6,7 +6,7 @@ base: config.yaml
 
 erase:
   free_halo: lama               # 흰 외곽선 띠까지 지운다 (띠를 남기면 세로 열 모양 흰 얼룩이 남는다)
-  lama_size: 1024               # 페이지를 긴 변 1024 로 줄여 메운다 (원래 크기보다 얼룩이 덜 남는다)
+  lama_size: 1024               # (big_lama 일 때만) 페이지를 긴 변 1024 로 줄여 메운다. lama_large 는 lama_large_size 를 쓴다
   lama_feather: 2               # 메운 자리 경계를 살짝 흐린다
 
 layout:
