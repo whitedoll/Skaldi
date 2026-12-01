@@ -119,6 +119,9 @@ erase:
   lama_model: lama_large        # lama_large: 만화·애니로 더 학습한 LaMa(dreMaz/AnimeMangaInpainting, 처음 쓸 때 약 205MB 받음).
                                 # 망점·속도선·말풍선 테두리를 이어 메우고 큰 자리에서도 원문 글자가 비치지 않는다
                                 # | big_lama: 예전 기본(simple-lama-inpainting, 일반 사진용)
+  bubble_wipe: true             # 바탕이 평평한 말풍선은 테두리 안쪽을 통째로 바탕색으로 칠한다(layout.erase 필요).
+                                # 글자 둘레 옅은 자국이 없어지고 작은 손글씨 말풍선 테두리가 깎이지 않는다.
+                                # 반투명·그라데이션·망점·그림이 비치는 말풍선은 저절로 빠져 지금처럼 지운다
   lama_large_size: 2048         # lama_large 를 돌릴 페이지 긴 변 상한(px). 이보다 큰 페이지만 줄여 돌린다
   lama_size: 0                  # (big_lama 일 때만) LaMa 를 돌릴 페이지 긴 변(px), 0이면 원래 크기. 1024 쯤으로 줄이면
                                 # 두꺼운 자리에서 흰 얼룩·회색 줄이 덜 남는 대신 메운 자리가 흐려진다
