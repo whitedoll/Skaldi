@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import io
 import json
+import re
 from pathlib import Path
 from typing import Any
 
@@ -167,6 +168,11 @@ def _area(mask: np.ndarray) -> str:
     return f"x {xs.min()}~{xs.max()}, y {ys.min()}~{ys.max()}"
 
 
+def _blank(svg: str) -> bool:
+    """그릴 것이 하나도 없는 SVG 인가(빈 <svg></svg>)."""
+    return not re.search(r"<(text|path|g|use|image|rect|circle|ellipse|polygon|polyline|line|tspan)\b", svg or "")
+
+
 def _compose(clean: Image.Image, svg: str, font_files: list[str]) -> Image.Image:
     import resvg_py
 
@@ -245,6 +251,10 @@ def redraw_cover(cfg: Config, eraser, src: Path, image: Image.Image, items: list
     log(usage_line(usage, "Claude 표지 1회차") if usage else "Claude 표지 1회차")
     if err or not data:
         return None, {"error": err or "답 없음", **rec}
+    if _blank(data.get("svg", "")):
+        # 그리기를 거절하면 빈 SVG 를 돌려준다. 그걸 얹으면 제목·배지를 지운 바탕만 표지로 남았다
+        # (Sei Shoujo Gakuen 2: 'R18' 배지가 검은 팔각형만 남음). 그리지 않았으면 실패로 보고 원본을 둔다
+        return None, {"error": f"Claude 가 제목을 그리지 않음: {data.get('notes', '')}".strip(), **rec}
     out = None
     from .lettering import FIX_SIDEWAYS, sideways
 
@@ -259,8 +269,8 @@ def redraw_cover(cfg: Config, eraser, src: Path, image: Image.Image, items: list
                                           model=cc.model, effort=cc.effort, timeout=cc.timeout,
                                           page=src.name, stage=STAGE)
             log(usage_line(usage, f"Claude 표지 {n}회차") if usage else f"Claude 표지 {n}회차")
-            if err or not new:
-                log(f"  고치기 실패, 앞 회차 것을 쓴다: {err}")
+            if err or not new or _blank(new.get("svg", "")):
+                log(f"  고치기 실패, 앞 회차 것을 쓴다: {err or (new or {}).get('notes', '빈 SVG')}")
                 break
             data = new
         if n == rounds and sideways(data["svg"]) and rounds < cc.rounds + 1:
