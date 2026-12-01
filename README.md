@@ -258,6 +258,7 @@ uv run python -m skaldi "book.zip" --config config_book.yaml
 | `erase.free_halo` | keep | 그림 위 흰 외곽선 글씨: `keep`(띠는 두고 글자만 덮음) / `lama`(띠까지 지움) |
 | `erase.lama_model` | lama_large | 글자 지우기 모델. `lama_large`(만화·애니로 더 학습한 LaMa, 망점·선·말풍선 테두리를 이어 메운다) / `big_lama`(예전 기본, 일반 사진용) |
 | `erase.lama_large_size` | 2048 | `lama_large` 를 돌릴 페이지 긴 변 상한. 이보다 큰 페이지만 줄여 돌린다 |
+| `erase.bubble_wipe` | true | 바탕이 평평한 말풍선은 테두리 안쪽을 통째로 바탕색으로 칠한다(옅은 자국·테두리 깎임을 막는다, `layout.erase` 필요) |
 | `erase.lama_size` | 0 | (`big_lama` 일 때만) LaMa 를 돌릴 페이지 긴 변. 1024 쯤으로 줄이면 두꺼운 자리에서 흰 얼룩·회색 줄이 덜 남는 대신 메운 자리가 흐려진다. 0이면 원래 크기 |
 | `layout.enabled` | true | 말풍선·글자·효과음 분할 모델 사용(장당 +2.4초) |
 | `layout.fill_missed` | auto | 탐지기가 통째로 놓친 대사(말풍선 밖 세로 글 등)를 분할 모델로 찾아 보탠다. 손글씨 효과음도 대사로 잡혀 번역될 수 있어 `auto` 는 가로쓰기를 켰을 때만 켠다. `true`/`false` 로 고정할 수 있다 |

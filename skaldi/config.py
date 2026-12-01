@@ -66,6 +66,8 @@ class EraseCfg(BaseModel):
     lama_model: str = "lama_large"  # lama_large(만화용 LaMa, MIT 라이선스 가중치) | big_lama(simple-lama-inpainting)
     lama_repo: str = "dreMaz/AnimeMangaInpainting"   # lama_large 가중치를 받을 Hugging Face 저장소
     lama_large_size: int = 2048     # lama_large 를 돌릴 페이지 긴 변 상한. lama_size 는 big_lama 에만 쓰인다
+    bubble_wipe: bool = True        # 바탕이 평평한 말풍선은 테두리 안쪽을 통째로 바탕색으로 칠한다(layout.erase 필요).
+                                    # 글자 둘레 옅은 자국·작은 말풍선 테두리가 지워지는 것을 막는다
     widen_bubbles: bool = True      # 번역문이 자연스럽게 안 들어가는 좁은 말풍선을 가로로 넓힌다
     widen_max_lines: int = 3        # 이 줄 수 이내로 들어가도록 넓힌다
     widen_max_ratio: float = 0.6    # 원래 폭 대비 최대 확장 비율

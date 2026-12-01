@@ -790,6 +790,37 @@ def outline_thickness(gray: np.ndarray, interior: np.ndarray, max_t: int = 10) -
     return max(2, t)
 
 
+def flat_interior(mask: np.ndarray, lum: np.ndarray, boxes: np.ndarray, max_t: int = 25,
+                  ring_ok: float = 0.85, flat_tol: float = 20, flat_ok: float = 0.97
+                  ) -> tuple[np.ndarray, float] | None:
+    """분할 모델 말풍선 마스크에서 테두리 선을 뺀 안쪽(bool)과 바탕 밝기. 바탕이 평평하지 않으면 None.
+
+    가장자리에서 1px 씩 안으로 들어가며, 고리 픽셀의 ring_ok 이상이 바탕색에 가까워지는 첫 깊이를 테두리
+    두께로 본다. 손글씨 말풍선처럼 테두리가 굵거나 들쭉날쭉해도 맞춰진다. 글자 상자(boxes)를 뺀 안쪽의
+    flat_ok 이상이 바탕색과 flat_tol 안이어야 평평하다고 본다 — 반투명·그라데이션·망점·그림이 비치는
+    말풍선은 여기서 빠진다. mask·lum·boxes 는 같은 크롭 크기."""
+    dist = cv2.distanceTransform((mask > 0).astype(np.uint8), cv2.DIST_L2, 3)
+    deep = dist > min(max_t + 5, 0.6 * float(dist.max()))
+    if deep.sum() < 100:
+        return None
+    bg = float(np.median(lum[deep]))
+    t = None
+    for d in range(1, max_t + 1):
+        ring = (dist > d - 1) & (dist <= d)
+        if ring.sum() < 20:
+            continue
+        if (np.abs(lum[ring] - bg) < 25).mean() > ring_ok:
+            t = d
+            break
+    if t is None:
+        return None
+    inner = dist > t + 1
+    rest = inner & ~boxes
+    if rest.sum() <= 100 or (np.abs(lum[rest] - bg) < flat_tol).mean() <= flat_ok:
+        return None
+    return inner, bg
+
+
 class Eraser:
     def __init__(self, cfg: Config):
         self.cfg = cfg
@@ -826,6 +857,7 @@ class Eraser:
         h, w = img.shape[:2]
         lama_mask = np.zeros((h, w), np.uint8)
         e = self.cfg.erase
+        src = img.copy() if e.bubble_wipe else None   # 말풍선 테두리를 원본에서 되살릴 때 쓴다
 
         # 기울기는 지우기 전 원본에서 잰다 (지우는 도중에는 이웃 글자가 이미 사라져 있을 수 있다)
         orig_gray = cv2.cvtColor(img, cv2.COLOR_RGB2GRAY)
@@ -916,6 +948,12 @@ class Eraser:
         elif lama_mask.any():
             img[lama_mask > 0] = 255
 
+        if e.bubble_wipe and tmask is not None and seg_bubbles:
+            try:
+                self._wipe_bubbles(img, src, page, seg_bubbles, tmask)
+            except Exception as ex:  # noqa: BLE001
+                page.warnings.append(f"말풍선 안쪽 칠하기 실패, 글자만 지운 채로 둠: {ex}")
+
         # 말풍선 본체를 재서 글자 상자의 기준으로 삼는다. 넓히기를 끄더라도 이건 필요하다
         # (탐지기가 준 bubble_box 는 꼬리·뿔까지 감싸서 중심이 본체와 어긋난다).
         gray = cv2.cvtColor(img, cv2.COLOR_RGB2GRAY)
@@ -951,6 +989,85 @@ class Eraser:
                 r.poly = None
         self._assign_rot_boxes(page, orig_gray, tilted)
         return Image.fromarray(img)
+
+    def _wipe_bubbles(self, img: np.ndarray, src: np.ndarray, page: Page,
+                      bubbles: list[tuple[list[int], np.ndarray]], tmask: np.ndarray) -> int:
+        """바탕이 평평한 말풍선은 안쪽을 통째로 바탕색 한 가지로 칠한다(제자리). 칠한 말풍선 수를 돌려준다.
+
+        글자 획만 따라 지우면 획 둘레에 옅은 자국이 남고, 작은 손글씨 말풍선은 테두리 선까지 글자 근처로
+        잡혀 지워졌다(Sei Shoujo Gakuen 2). 그래서 말풍선 자리는 원본에서 다시 시작해 테두리를 되살리고,
+        테두리 안쪽만 칠한다. 단, 테두리 띠(안쪽 밖)에 있는 모델 글자 근처는 되살리지 않고 지운 결과를
+        둔다 — 좁은 꼬리·뾰족한 끝은 안쪽에 들지 못해, 다 되살리면 거기 걸친 글자가 다시 나타났다(057쪽).
+        원본으로 두는 글(그리지 않거나 erase=none, 손글씨 식자 자리)의 상자는 건드리지 않는다. 영역이 되지 않은
+        분할 모델 글자·효과음(말풍선 가장자리에 걸친 손글씨 효과음 — Haruhisky アオハルトラレ2 'びくっ')도
+        지금까지 지우지 않았으므로 그대로 둔다."""
+        h, w = img.shape[:2]
+        lum = _lum(src)
+        keep = np.zeros((h, w), bool)
+        boxes = np.zeros((h, w), bool)
+        erasing = []
+        for r in page.regions:
+            x1, y1, x2, y2 = r.box
+            boxes[max(0, y1 - 6):y2 + 6, max(0, x1 - 6):x2 + 6] = True
+            if not r.render or r.erase == "none":
+                keep[max(0, y1 - 4):y2 + 4, max(0, x1 - 4):x2 + 4] = True
+            else:
+                erasing.append(r.box)
+        lone = np.zeros((h, w), np.uint8)       # 어느 지울 영역에도 들지 않은 모델 글자
+        for it in page.layout or []:
+            if it["cls"] not in ("text", "onomatopoeia"):
+                continue
+            ix1, iy1, ix2, iy2 = it["box"]
+            area = max(1, (ix2 - ix1) * (iy2 - iy1))
+            cov = max((max(0, min(ix2, b[2]) - max(ix1, b[0])) * max(0, min(iy2, b[3]) - max(iy1, b[1]))
+                       for b in erasing), default=0)
+            if cov < 0.3 * area:
+                cv2.fillPoly(lone, [np.array(p, np.int32) for p in it["polys"]], 255)
+        if lone.any():
+            keep |= cv2.dilate(lone, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (19, 19))) > 0
+        near_text = cv2.dilate(tmask, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (7, 7))) > 0
+        done: list[np.ndarray] = []
+        n = 0
+        for r in page.regions:
+            if not (r.render and r.kind == "bubble_text" and r.erase == "white"):
+                continue
+            m = bubble_for(r.box, bubbles)
+            if m is None or any(m is d for d in done):
+                continue
+            done.append(m)
+            bx, by, bw, bh = cv2.boundingRect(m)
+            x1, y1, x2, y2 = max(0, bx - 8), max(0, by - 8), min(w, bx + bw + 8), min(h, by + bh + 8)
+            c = (slice(y1, y2), slice(x1, x2))
+            mc = m[c]
+            got = flat_interior(mc, lum[c], boxes[c])
+            if got is None:
+                continue
+            inner, bg = got
+            k = keep[c]
+            inner &= ~k
+            bg_px = inner & ~boxes[c]
+            col = np.median(src[c][bg_px if bg_px.any() else inner], axis=0).astype(np.uint8)
+            zone = cv2.dilate(mc, np.ones((5, 5), np.uint8)) > 0
+            nt = near_text[c]
+            # 테두리가 군데군데 굵으면(손글씨 말풍선) 굵은 곳이 '안쪽'에 든다. 안쪽 밖 테두리와 이어진 짙은
+            # 획은 테두리로 보고 칠하지 않는다. 원본으로 되살리는 것은 글자 근처를 거치지 않고 테두리와 이어진
+            # 것뿐이다. 글자를 거쳐 이어진 것(테두리에 닿은 글자, 모델이 놓친 탁점)은 지운 결과를 둔다
+            # (Eda 肉園 060쪽 손글씨 말풍선: 다 되살리면 탁점이, 다 칠하면 테두리가 깎였다)
+            dark = (np.abs(lum[c] - bg) > 40) & zone
+            back = zone & ~inner & ~k & ~nt
+            for d in (dark & ~nt, dark):
+                n_lab, lab = cv2.connectedComponents(d.astype(np.uint8), connectivity=8)
+                if n_lab > 1:
+                    touch = np.unique(lab[d & ~inner])
+                    edge = np.isin(lab, touch[touch > 0]) & inner
+                    if d is not dark:
+                        back |= edge & ~k             # 테두리와 바로 이어진 굵은 테두리: 원본대로
+                    inner &= ~edge                    # 둘 다 칠하지 않는다
+            out = img[c]
+            out[back] = src[c][back]            # 테두리 선은 원본대로
+            out[inner] = col                    # 안쪽은 통째로 바탕색
+            n += 1
+        return n
 
     def _lama_run(self, img: np.ndarray, mask: np.ndarray) -> np.ndarray:
         """LaMa 한 번. 모델은 8의 배수로 덧대어 돌리므로 결과를 원래 크기로 잘라 낸다.
@@ -1249,7 +1366,9 @@ def assign_target_boxes(page: Page, cfg: Config, margin: int = 10) -> None:
     in_bubble = [r for r in drawn if _in_bubble(r)]
     for r in page.regions:
         r.group = None
-    split_x, links = _stack_overlapping(in_bubble, sizer=_make_sizer(page, cfg))
+    sizer = _make_sizer(page, cfg)
+    _avoid_nested(in_bubble, sizer)
+    split_x, links = _stack_overlapping(in_bubble, sizer=sizer)
     # 탐지기는 합쳐진 구름 말풍선을 갈래마다 따로 잡는다. 말풍선 상자가 맞닿은 영역은 자리를 나누지 않았어도
     # 한 구름이므로 같은 묶음으로 본다(07_05_1 왼쪽 구름의 '자지♥♥ 너무 길어서♥♥' 만 40px 로 따로 놂)
     for i, a in enumerate(in_bubble):
@@ -1402,6 +1521,42 @@ def _side_cut(a: Region, b: Region, gap: int, min_w: int) -> dict[int, list[int]
 def _smaller(boxes: dict[int, list[int]], pair: tuple[Region, Region], fit) -> int:
     """나눈 두 상자에 각 번역문을 넣었을 때 작은 쪽 글자 크기."""
     return min(fit(r, boxes[id(r)][2] - boxes[id(r)][0], boxes[id(r)][3] - boxes[id(r)][1]) for r in pair)
+
+
+def _avoid_nested(regions: list[Region], sizer=None, gap: int = 8, cover: float = 0.65,
+                  max_area: float = 0.6, max_text: float = 0.5) -> None:
+    """큰 말풍선 위에 다른 작은 말풍선이 얹힌 경우, 큰 쪽 글자 상자는 작은 말풍선을 피해 남은 자리로 옮긴다.
+
+    서류 그림 위 글(큰 말풍선) 위에 '지난 줄거리' 검은 액자(작은 말풍선)가 얹힌 쪽(Sei Shoujo Gakuen 2
+    004쪽)에서 둘을 한 말풍선의 갈래처럼 위아래로 나누면, 큰 쪽 글이 액자 위를 덮었다. 작은 말풍선 상자의
+    cover 이상이 큰 말풍선 상자 안에 있으면 얹힌 것으로 본다(액자는 서류 밖으로 조금 삐져나와 70%).
+    작은 말풍선 상자를 빼고 남는 위·아래·왼쪽·오른쪽 띠 중 번역문이 가장 크게 들어가는 곳을 고른다. 큰 쪽
+    원문이 작은 말풍선과 max_text 이상 겹치면(원문이 실제로 그 자리에 쓰였으면) 손대지 않는다."""
+    def area(b) -> int:
+        return max(0, b[2] - b[0]) * max(0, b[3] - b[1])
+
+    def inter(a, b) -> int:
+        return area([max(a[0], b[0]), max(a[1], b[1]), min(a[2], b[2]), min(a[3], b[3])])
+
+    for a in regions:
+        if not (a.bubble_box and a.target_box):
+            continue
+        for b in regions:
+            if b is a or not b.bubble_box or b.bubble_box == a.bubble_box:
+                continue
+            nb = b.bubble_box
+            if inter(nb, a.bubble_box) < cover * area(nb) or area(nb) > max_area * area(a.bubble_box):
+                continue
+            if inter(a.box, nb) > max_text * area(a.box) or not inter(a.target_box, nb):
+                continue
+            x1, y1, x2, y2 = a.target_box
+            parts = [[x1, y1, x2, min(y2, nb[1] - gap)], [x1, max(y1, nb[3] + gap), x2, y2],
+                     [x1, y1, min(x2, nb[0] - gap), y2], [max(x1, nb[2] + gap), y1, x2, y2]]
+            parts = [p for p in parts if p[2] - p[0] >= 40 and p[3] - p[1] >= 28]
+            if not parts:
+                continue
+            score = (lambda p: sizer(a, p[2] - p[0], p[3] - p[1])) if sizer else area
+            a.target_box = max(parts, key=lambda p: (score(p), area(p)))
 
 
 def _stack_overlapping(regions: list[Region], gap: int = 6, min_h: int = 28, min_w: int = 60,
