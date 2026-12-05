@@ -204,6 +204,8 @@ def probe(cfg: Config) -> None:
 
 def budget_ok(cfg: Config, est_usd: float) -> tuple[bool, str]:
     """est_usd 만큼 더 써도 한도(review.max_usage_pct)를 넘지 않을 것 같은가. (가능, 설명)."""
+    if cfg.review.backend == "ollama":
+        return True, "로컬 모델 — 한도 없음"
     if Budget.hit:
         return False, Budget.hit
     limit = cfg.review.max_usage_pct
@@ -257,6 +259,8 @@ def limits_line() -> str:
 
 
 def available(cfg: Config) -> bool:
+    if cfg.review.backend == "ollama":
+        return bool(cfg.review.local_model)
     return shutil.which(cfg.review.command) is not None
 
 
@@ -360,7 +364,10 @@ def call_claude(cfg: Config, content: list[dict[str, Any]], schema: dict[str, An
                 ) -> tuple[dict[str, Any] | None, dict[str, Any], str]:
     """claude -p 한 번(도구 없이 한 턴, 이미지는 content 에 바로 싣는다). (JSON 답, 토큰·비용, 오류 문구).
 
-    토큰·비용은 TOKENS 에, 구독 사용률은 LIMITS 에 기록한다. 검수와 표지(cover.py)가 함께 쓴다."""
+    토큰·비용은 TOKENS 에, 구독 사용률은 LIMITS 에 기록한다. 검수와 표지(cover.py)가 함께 쓴다.
+    review.backend=ollama 면 같은 내용을 로컬 모델에 보낸다(model 인자는 무시하고 review.local_model)."""
+    if cfg.review.backend == "ollama":
+        return _call_ollama(cfg, content, schema, timeout=timeout, page=page, stage=stage)
     if Budget.hit:
         return None, {}, f"건너뜀 — {Budget.hit}"
     msg = {"type": "user", "message": {"role": "user", "content": content}}
@@ -419,6 +426,71 @@ def call_claude(cfg: Config, content: list[dict[str, Any]], schema: dict[str, An
             data = None
     if not isinstance(data, dict):
         return None, usage, f"JSON 으로 답하지 않음(거절일 수 있다): {str(ev.get('result'))[:200]}"
+    return data, usage, ""
+
+
+def _ollama_messages(content: list[dict[str, Any]], text_only: bool) -> list[dict[str, Any]]:
+    """Claude 식 content(이미지·글 블록이 섞인 목록)를 Ollama 메시지로. Ollama 는 한 메시지 안에서 이미지와 글을
+    섞어 놓을 수 없어서, 글 블록마다 그 앞의 이미지들을 붙여 메시지를 끊는다(순서는 그대로)."""
+    msgs: list[dict[str, Any]] = []
+    imgs: list[bytes] = []
+    for c in content:
+        if c.get("type") == "image":
+            if not text_only:
+                imgs.append(base64.b64decode(c["source"]["data"]))
+        elif c.get("type") == "text":
+            m: dict[str, Any] = {"role": "user", "content": c["text"]}
+            if imgs:
+                m["images"], imgs = imgs, []
+            msgs.append(m)
+    if imgs:
+        msgs.append({"role": "user", "content": "(이미지)", "images": imgs})
+    return msgs
+
+
+def _call_ollama(cfg: Config, content: list[dict[str, Any]], schema: dict[str, Any], *, timeout: int = 300,
+                 page: str = "", stage: str = STAGE) -> tuple[dict[str, Any] | None, dict[str, Any], str]:
+    """call_claude 의 로컬 판. 같은 (JSON 답, 사용량, 오류 문구) 를 돌려준다. seconds 는 모델 올리는 시간을 뺀 값."""
+    import ollama
+
+    rc = cfg.review
+    model = rc.local_model
+    if not model:
+        return None, {}, "review.local_model 이 비어 있음"
+    msgs = _ollama_messages(content, rc.local_text_only)
+    n_img = sum(len(m.get("images") or []) for m in msgs)
+    client = ollama.Client(host=cfg.llm.ollama_host, timeout=timeout)
+    t0 = time.time()
+    try:
+        resp = client.chat(model=model, messages=msgs, format=schema, think=False, keep_alive=rc.local_keep_alive,
+                           options={"temperature": cfg.llm.temperature, "num_ctx": rc.local_ctx,
+                                    "num_predict": rc.local_predict})
+    except Exception as e:  # noqa: BLE001
+        if "think" in str(e).lower():
+            try:
+                resp = client.chat(model=model, messages=msgs, format=schema, keep_alive=rc.local_keep_alive,
+                                   options={"temperature": cfg.llm.temperature, "num_ctx": rc.local_ctx,
+                                            "num_predict": rc.local_predict})
+            except Exception as e2:  # noqa: BLE001
+                return None, {"model": model, "seconds": round(time.time() - t0, 1)}, f"ollama 오류: {e2}"[:300]
+        else:
+            return None, {"model": model, "seconds": round(time.time() - t0, 1)}, f"ollama 오류: {e}"[:300]
+    wall = time.time() - t0
+    load = (getattr(resp, "load_duration", 0) or 0) / 1e9
+    secs = max(0.0, wall - load)
+    usage = {"model": model, "input": int(getattr(resp, "prompt_eval_count", 0) or 0), "cache_write": 0,
+             "cache_read": 0, "output": int(getattr(resp, "eval_count", 0) or 0), "thinking": 0, "cost_usd": None,
+             "seconds": round(secs, 1), "load_seconds": round(load, 1), "turns": 1,
+             "done_reason": getattr(resp, "done_reason", "")}
+    TOKENS.add(model, usage["input"], usage["output"], n_img, secs, backend="ollama", page=page, stage=stage)
+    text = resp.message.content or ""
+    try:
+        data = extract_json(text)
+    except Exception:  # noqa: BLE001
+        data = None
+    if not isinstance(data, dict):
+        why = "출력 상한에 닿아 잘림" if usage["done_reason"] == "length" else "JSON 아님"
+        return None, usage, f"{why}: {text[:200]}"
     return data, usage, ""
 
 
@@ -567,6 +639,8 @@ def _apply_extras(cfg: Config, page: Page, res: ReviewResult, orig_arr=None) -> 
             if len(box) != 4 or not ko or box[2] <= box[0] or box[3] <= box[1]:
                 continue
             box = [max(0, box[0]), max(0, box[1]), min(page.width, box[2]), min(page.height, box[3])]
+            if box[2] - box[0] < 4 or box[3] - box[1] < 4:
+                continue                            # 페이지 밖 좌표: 잘라 내면 빈 상자라 지우기 단계가 죽는다
             st, wt = _STYLE.get(str(m.get("style")), _STYLE["hand"])
             mf, mo = _extra_colors(orig_arr, box, _hex(m.get("fill")), _hex(m.get("outline")))
             page.regions.append(Region(id=nid, kind="free_text", box=box, text_ja=str(m.get("ja") or ""),
