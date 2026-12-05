@@ -232,6 +232,13 @@ class ReviewCfg(BaseModel):
     workers: int = 3                    # 동시에 검수할 장 수(GPU 를 안 쓰므로 여러 장을 함께 보낸다)
     timeout: int = 300                  # 한 장 제한 시간(초)
     max_cost_usd: float = 0.0           # 한 작업에서 금액(API 정가 기준)이 이를 넘으면 남은 장 검수를 멈춘다. 0이면 제한 없음
+    # Claude 대신 로컬 비전 모델(Ollama)로 같은 단계(검수·손글씨·표지·앞장)를 돌린다 — 비교용(bench_claude_local.py)
+    backend: str = "claude"             # claude | ollama
+    local_model: str = ""               # backend=ollama 일 때 쓸 모델(비전 지원 필요)
+    local_ctx: int = 16384              # 이미지 3장(긴 변 1568)이 들어가야 한다
+    local_predict: int = 8192           # 출력 상한(반복 폭주 끊기). SVG 는 길다
+    local_keep_alive: str = "5m"        # 0 이면 호출마다 내린다(LaMa 와 VRAM 을 나눠 쓸 때)
+    local_text_only: bool = False       # 이미지를 빼고 글만 보낸다(비전 없는 모델 비교용)
 
 
 class CoverCfg(BaseModel):
