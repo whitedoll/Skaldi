@@ -108,6 +108,9 @@ def main(argv: list[str] | None = None) -> int:
                     help="Claude 5시간·주간 사용률이 이 %% 를 넘을 것 같으면 Claude 단계를 시작하지 않거나 멈춘다(기본 90, 0 이면 끔)")
     ap.add_argument("--claude-resume", action="store_true",
                     help="한도 때문에 못 한 Claude 단계(검수·손글씨·표지)만 이어서 한다(작업 폴더의 claude_pending.json)")
+    ap.add_argument("--claude-wait", action="store_true",
+                    help="작업 전 한도 어림이 모자라도 작업을 막지 않고, 모자라는 Claude 단계만 claude_pending.json 에 "
+                         "미뤄 둔다(한도가 풀린 뒤 --claude-resume 으로 이어서 한다. GUI 가 기다렸다 자동으로 부른다)")
     ap.add_argument("--review-model", default=None,
                     help="검수에 쓸 Claude 모델 (sonnet | opus | haiku). 주지 않으면 review.model")
     ap.add_argument("--export-only", action="store_true",
@@ -163,6 +166,7 @@ def main(argv: list[str] | None = None) -> int:
     # --rerender 는 그 작업 폴더의 JSON 을 읽어야 하므로 역시 둔다.
     pipe = Pipeline(cfg, out_dir=args.out, debug=args.debug, keep_work=args.debug or args.rerender)
     pipe.resume = args.claude_resume
+    pipe.defer_claude = args.claude_wait
     total = len(args.inputs)
     emit("plan", total=total, renderers=renderers)
     failed = 0

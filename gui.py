@@ -5,6 +5,7 @@
 
 탭 1 실행: 폴더·zip 을 여러 개 골라 파이프라인으로 처리
            (skaldi CLI 를 자식 프로세스로 한 번만 띄우고, 로그와 진행 막대를 실시간 표시)
+           '예약'은 같은 설정을 정한 시각(밤 등)에 순서대로 돌린다. Claude 한도에 걸리면 풀릴 때까지 기다렸다 이어서 한다
 탭 2 검수: 페이지별 원본/결과 보기, 번역문·분류·그리기 여부를 표에서 고친 뒤 저장하고 다시 그리기
 """
 from __future__ import annotations
@@ -28,7 +29,8 @@ from skaldi.config import ROOT, load_config
 from skaldi.export import export_result, list_works, renderers_in
 from skaldi.page import Page
 from skaldi.pipeline import MANUAL_NOTE, Pipeline
-from skaldi.progress import parse as parse_progress
+from skaldi import schedule
+from skaldi.runner import SPEC_KEYS, estimate_spec, run_job
 
 CFG = load_config()
 DEFAULT_OUT = CFG.abs(CFG.paths.output)
@@ -306,6 +308,13 @@ def progress_html(st: dict) -> str:
     head = f"<b>전체 진행</b> &nbsp;{done_jobs}/{jobs} 작업 · {overall * 100:.0f}%"
     out = [_bar(head, overall, right, "linear-gradient(90deg,#f97316,#fbbf24)")]
 
+    if st.get("waiting_until") and not st.get("finished"):
+        left = st["waiting_until"] - time.time()
+        when = time.strftime("%m-%d %H:%M", time.localtime(st["waiting_until"]))
+        out.append(_bar(f"<b>⏳ Claude 한도 대기</b> &nbsp;{when} 에 남은 Claude 작업을 이어서 합니다",
+                        0.0, f"{fmt_time(left)} 남음", "#a855f7"))
+        return "".join(out)
+
     if st.get("finished"):
         note = st.get("note", "완료")
         out.append(f'<div style="max-width:none;font-size:13px;opacity:.85">{html.escape(note)}</div>')
@@ -354,105 +363,79 @@ def config_toggles(config_name: str) -> tuple[bool, bool, bool, str, bool, bool,
             max(1, c.review.letter_rounds))
 
 
-def run_pipeline(paths_text: str, out_root: str, config_name: str, renderer: str, force: bool, rerender: bool,
-                 debug: bool = False, as_zip: bool = False, skip_front: bool = True,
-                 free_horizontal: bool = False, match_font: bool = False, review: bool = False,
-                 review_model: str = "sonnet", vertical_text: bool = False, cover: bool = False, sfx: bool = False,
-                 letter_rounds: int = 1, claude_resume: bool = False):
-    """skaldi CLI 를 자식 프로세스로 실행하고 로그·진행도를 실시간으로 흘려보낸다.
+def run_pipeline(*values):
+    """skaldi CLI 를 자식 프로세스로 실행하고 로그·진행도를 실시간으로 흘려보낸다(runner.run_job).
 
-    입력이 여러 개여도 프로세스는 하나만 띄운다 (모델을 한 번만 로드하기 위해)."""
-    targets = split_paths(paths_text)
+    입력이 여러 개여도 프로세스는 하나만 띄운다(모델을 한 번만 로드하기 위해). 값 순서는 runner.SPEC_KEYS.
+    예약 실행이 도는 중이면 GPU 를 나눠 쓰지 않도록 시작하지 않는다."""
+    spec = dict(zip(SPEC_KEYS, values))
+    if not schedule.RUN_LOCK.acquire(blocking=False):
+        yield idle_html("예약 작업(또는 다른 실행)이 도는 중이라 시작하지 않았습니다. 아래 예약 목록을 보세요."), ""
+        return
+    try:
+        set_out(spec.get("out_root") or "")      # 검수 탭이 같은 폴더를 보도록
+        for st, log in run_job(spec):
+            yield progress_html(st), log
+    finally:
+        schedule.RUN_LOCK.release()
+
+
+# ---------------------------------------------------------------- 예약
+def _spec_from(values) -> dict:
+    return dict(zip(SPEC_KEYS, values))
+
+
+def estimate_text(*values) -> str:
+    try:
+        return estimate_spec(_spec_from(values))["text"]
+    except Exception as e:  # noqa: BLE001
+        return f"어림 실패: {e}"
+
+
+def add_schedule(when: str, until: str, *values):
+    """지금 화면의 입력·설정을 그대로 예약 목록에 넣는다."""
+    spec = _spec_from(values)
+    targets = split_paths(spec.get("paths_text", ""))
     missing = [p for p in targets if not Path(p).exists()]
     if not targets:
-        yield idle_html("입력 경로가 없습니다. zip/폴더를 골라 주세요."), ""
-        return
+        return "입력 경로가 없습니다. zip/폴더를 골라 주세요.", schedule.rows()
     if missing:
-        yield idle_html("경로가 없습니다: " + ", ".join(missing)), "경로가 없습니다:\n" + "\n".join(missing)
-        return
+        return "경로가 없습니다: " + ", ".join(missing), schedule.rows()
+    try:
+        at, end = schedule.parse_window(when, until)
+    except ValueError as e:
+        return str(e), schedule.rows()
+    try:
+        est = estimate_spec(spec)
+        short = (f"${est['usd']:.2f} · {est['pct']:.0f}%p" if est["usd"] else "Claude 안 씀")
+        detail = est["text"]
+    except Exception:  # noqa: BLE001
+        short, detail = "", ""
+    job = schedule.add(spec, at, short, until=end, start=when)
+    span = (f"{at:%m-%d %H:%M}~{end:%H:%M} 시간대(끝 시각 전에 시작한 건은 넘겨도 끝까지 돌고, 시작 못 하면 다음 날로 미룸)"
+            if end else f"{at:%m-%d %H:%M} 에 시작")
+    return (f"예약했습니다 [{job['id']}] {span} · {len(targets)}개 입력\n{detail}\n"
+            "GUI 를 켜 둔 채로 두세요(예약이 남아 있는 동안 PC 가 절전으로 들어가지 않게 막습니다)."), schedule.rows()
 
-    cmd = [sys.executable, "-m", "skaldi", *targets, "--render", renderer]
-    if config_name and config_name != "config.yaml":
-        cmd += ["--config", str(ROOT / config_name)]
-    out_root = out_root.strip().strip(chr(34))
-    if out_root:
-        cmd += ["--out-root", out_root]
-    set_out(out_root)                       # 검수 탭이 같은 폴더를 보도록
-    if force:
-        cmd.append("--force")
-    if rerender:
-        cmd.append("--rerender")
-    if debug:
-        cmd.append("--debug")
-    if as_zip:
-        cmd.append("--zip")             # 폴더 입력도 zip 으로 (zip/cbz 입력은 원래부터 zip 으로 나온다)
-    if not skip_front:
-        cmd.append("--no-skip-front")
-    # 체크박스는 설정 파일 값으로 채워 두었다가 사용자가 바꾼 상태를 그대로 넘긴다(설정 파일보다 우선)
-    toggles = ["--free-horizontal" if free_horizontal else "--no-free-horizontal",
-               "--match-font" if match_font else "--no-match-font",
-               "--review" if review else "--no-review",
-               "--vertical-text" if vertical_text else "--no-vertical-text",
-               "--cover" if cover else "--no-cover",
-               "--sfx" if sfx else "--no-sfx",
-               "--letter-rounds", str(int(letter_rounds or 1))]
-    if claude_resume:
-        toggles.append("--claude-resume")
-    if review and review_model:
-        toggles += ["--review-model", review_model]
-    cmd += toggles
-    log = ("$ skaldi " + " ".join(f'"{t}"' for t in targets)
-           + f" --render {renderer}"
-           + (f" --config {config_name}" if config_name != "config.yaml" else "")
-           + (f' --out-root "{out_root}"' if out_root else "")
-           + (" --debug" if debug else "") + (" --zip" if as_zip else "")
-           + ("" if skip_front else " --no-skip-front") + " " + " ".join(toggles) + "\n")
-    st: dict = {"t0": time.time(), "jobs_total": len(targets), "job_index": 0,
-                "job_name": Path(targets[0]).name, "stage": "모델 로드 중..."}
-    yield progress_html(st), log
 
-    proc = subprocess.Popen(cmd, cwd=str(ROOT), stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                            text=True, encoding="utf-8", errors="replace", bufsize=1,
-                            env={**os.environ, "PYTHONIOENCODING": "utf-8", "SKALDI_PROGRESS": "1",
-                                 "HF_HUB_DISABLE_PROGRESS_BARS": "1", "HF_HUB_DISABLE_SYMLINKS_WARNING": "1"})
-    assert proc.stdout is not None
-    for line in proc.stdout:
-        ev = parse_progress(line.rstrip("\r\n"))
-        if ev is not None:                      # 진행 이벤트는 로그에 남기지 않는다
-            kind = ev.get("ev")
-            if kind == "plan":
-                st["jobs_total"] = ev.get("total", st["jobs_total"])
-            elif kind == "job":
-                st.update(job_index=ev.get("index", 0), job_name=ev.get("name", ""),
-                          pages_total=0, page_index=0, page_name="", stage="준비 중...")
-                st.pop("pages_t0", None)
-                st.pop("per_page", None)
-            elif kind == "pages":
-                st.update(pages_total=ev.get("total", 0), page_index=0)
-            elif kind == "page":
-                now = time.time()
-                first = st.setdefault("pages_t0", now)      # 이 작업의 첫 장 시작 시각
-                idx = ev.get("index", 0)
-                if idx > 0:
-                    st["per_page"] = (now - first) / idx     # 끝난 장 수로 나눈 평균
-                st.update(page_index=idx, pages_total=ev.get("total", st.get("pages_total", 0)),
-                          page_name=ev.get("name", ""))
-            elif kind == "stage":
-                st["stage"] = ev.get("name", "")
-            elif kind == "done":
-                st.update(page_index=st.get("pages_total", 0), stage="마무리")
-            yield progress_html(st), log
-            continue
-        if "warn" in line.lower() or "symlink" in line.lower():
-            continue
-        log += line
-        yield progress_html(st), log
-    proc.wait()
-    log += f"\n[종료 코드 {proc.returncode}]"
-    st["finished"] = True
-    st["note"] = (f"{st['jobs_total']}개 작업 완료 · 총 {fmt_time(time.time() - st['t0'])}"
-                  if proc.returncode == 0 else f"실패 (종료 코드 {proc.returncode})")
-    yield progress_html(st), log
+def cancel_schedule(job_id: str):
+    job_id = (job_id or "").strip()
+    if not job_id:
+        return "취소할 예약 id 를 적으세요(표의 첫 칸)", schedule.rows()
+    return schedule.cancel(job_id), schedule.rows()
+
+
+def clear_schedule():
+    schedule.clear_finished()
+    return "끝난 예약을 목록에서 지웠습니다", schedule.rows()
+
+
+def poll_schedule():
+    """타이머: 예약 목록과, 지금 도는 예약의 진행 막대·로그."""
+    lv = schedule.live()
+    if lv.get("st"):
+        return schedule.rows(), progress_html(lv["st"]), lv.get("log", "")
+    return schedule.rows(), idle_html("도는 예약이 없습니다."), ""
 
 
 # ---------------------------------------------------------------- 내보내기
@@ -636,9 +619,32 @@ def build() -> gr.Blocks:
                                             "sonnet 으로 약 $0.12(API 정가 기준)")
                 review_dd = gr.Dropdown(REVIEW_MODELS if _rm in REVIEW_MODELS else REVIEW_MODELS + [_rm], value=_rm,
                                         label="검수 모델", info="sonnet 이 싸고 빠르다. opus 는 약 2배 비용")
-            run_btn = gr.Button("실행", variant="primary")
+            with gr.Row():
+                wait_cb = gr.Checkbox(label="한도에 걸리면 풀릴 때까지 기다렸다 이어서", value=True,
+                                      info="Claude 5시간·주간 한도가 차면 로컬 단계(탐지·번역·그리기)는 끝까지 해 두고, "
+                                           "못 한 검수·손글씨·표지만 한도가 풀리는 시각에 자동으로 이어서 한다")
+                est_btn = gr.Button("📊 예상 사용량", scale=0, min_width=140)
+            est_box = gr.Textbox(label="예상 Claude 사용량", lines=2, max_lines=4, interactive=False,
+                                 placeholder="'예상 사용량'을 누르면 지난 작업 실측(logs/claude_usage.jsonl)으로 어림합니다")
+            with gr.Row(equal_height=True):
+                run_btn = gr.Button("▶ 지금 실행", variant="primary", scale=3)
+                when_box = gr.Textbox(label="예약 시작", value=schedule.DEFAULT_START, scale=1, min_width=130,
+                                      lines=1, max_lines=1, info="00:00 · +90(분 뒤) · 12-07 02:30")
+                until_box = gr.Textbox(label="예약 끝", value=schedule.DEFAULT_END, scale=1, min_width=130,
+                                       lines=1, max_lines=1, info="이 뒤엔 새 건을 시작 안 함(비우면 끝 없음)")
+                sched_btn = gr.Button("⏰ 예약", variant="secondary", scale=1, min_width=120)
             prog = gr.HTML(idle_html(), label="진행도")
             log = gr.Textbox(label="로그", lines=20, max_lines=40)
+            with gr.Accordion("예약 목록 (등록한 순서·시각대로 하나씩 돈다. 끝 시각 전에 시작한 건은 넘겨도 끝까지 돈다)", open=True):
+                sched_msg = gr.Textbox(label="예약 상태", lines=2, max_lines=5, interactive=False)
+                sched_tbl = gr.Dataframe(headers=["id", "시각", "상태", "입력", "예상 사용량", "메모"],
+                                         value=schedule.rows(), interactive=False, wrap=True)
+                with gr.Row():
+                    cancel_id = gr.Textbox(label="취소할 예약 id", scale=2, lines=1, max_lines=1)
+                    cancel_btn = gr.Button("예약 취소·중지", scale=1)
+                    clear_sched_btn = gr.Button("끝난 예약 지우기", scale=1)
+                sched_prog = gr.HTML(idle_html("도는 예약이 없습니다."), label="예약 진행도")
+                sched_log = gr.Textbox(label="예약 로그(지금 도는 것)", lines=10, max_lines=30)
 
             # queue=False: 파이프라인이 도는 중에도 대화상자가 큐에 밀리지 않고 바로 열린다
             file_btn.click(lambda cur: pick_paths("file", cur), path, path, queue=False)
@@ -648,10 +654,15 @@ def build() -> gr.Blocks:
             out_btn.click(lambda cur: pick_out(cur), out_box, out_box, queue=False)
             cfg_dd.change(lambda name: config_toggles(name), cfg_dd,
                           [horiz_cb, font_cb, review_cb, review_dd, vert_cb, cover_cb, sfx_cb, letter_dd], queue=False)
-            run_btn.click(run_pipeline,
-                          [path, out_box, cfg_dd, renderer, force, rerender, debug_cb, zip_cb, front_cb,
-                           horiz_cb, font_cb, review_cb, review_dd, vert_cb, cover_cb, sfx_cb, letter_dd, resume_cb],
-                          [prog, log])
+            spec_inputs = [path, out_box, cfg_dd, renderer, force, rerender, debug_cb, zip_cb, front_cb,
+                           horiz_cb, font_cb, review_cb, review_dd, vert_cb, cover_cb, sfx_cb, letter_dd, resume_cb,
+                           wait_cb]                     # 순서는 runner.SPEC_KEYS 와 같다
+            run_btn.click(run_pipeline, spec_inputs, [prog, log])
+            est_btn.click(estimate_text, spec_inputs, est_box, queue=False)
+            sched_btn.click(add_schedule, [when_box, until_box, *spec_inputs], [sched_msg, sched_tbl], queue=False)
+            cancel_btn.click(cancel_schedule, cancel_id, [sched_msg, sched_tbl], queue=False)
+            clear_sched_btn.click(clear_schedule, None, [sched_msg, sched_tbl], queue=False)
+            gr.Timer(5).tick(poll_schedule, None, [sched_tbl, sched_prog, sched_log], queue=False)
 
         with gr.Tab("내보내기"):
             gr.Markdown("디버그를 켜고 돌린 작업 폴더에는 중간 산출물(json·clean·src)이 함께 있다. "
@@ -719,6 +730,9 @@ def main() -> None:
     if port != args.port:
         print(f"포트 {args.port} 이(가) 사용 중이라 {port} 로 엽니다.")
     warm_picker()          # 첫 클릭도 바로 열리도록 대화상자 프로세스를 미리 띄운다
+    schedule.init()        # 예약 목록을 읽고 작업 스레드를 띄운다(지난번에 넣어 둔 예약도 이어서 기다린다)
+    if schedule.pending_count():
+        print(f"기다리는 예약 {schedule.pending_count()}건이 있습니다.")
     build().launch(server_name="127.0.0.1", server_port=port, share=args.share, inbrowser=True)
 
 
