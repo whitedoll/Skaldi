@@ -19,6 +19,7 @@ from __future__ import annotations
 import base64
 import io
 import json
+import re
 import shutil
 import subprocess
 import time
@@ -168,10 +169,12 @@ class Budget:
     호출은 하지 않는다(shuumatsu: 5시간 한도에 걸린 뒤에도 9번을 더 불러 모두 실패했다)."""
 
     hit = ""            # 멈춘 이유(비었으면 계속)
+    resets: float | None = None     # 한도 오류 문구에서 읽은 풀리는 시각(epoch 초). 사용률 기록이 없을 때 쓴다
 
     @classmethod
     def reset(cls) -> None:
         cls.hit = ""
+        cls.resets = None
 
 
 def _usage_pct() -> tuple[float | None, float | None]:
@@ -184,14 +187,17 @@ def _usage_pct() -> tuple[float | None, float | None]:
 
 
 def usd_per_pct(cfg: Config) -> float:
-    """사용률 1%p 에 드는 금액(API 정가 기준). 이번 작업에서 2%p 이상 움직였으면 그 실측을, 아니면 설정값."""
+    """사용률 1%p 에 드는 금액(API 정가 기준). 이번 작업에서 2%p 이상 움직였으면 그 실측을, 아니면 지난 작업들의
+    실측 기록(usage_history), 그것도 없으면 설정값."""
     pts = [d for d in LIMITS if d.get("five_hour") is not None and "cost" in d]
     if len(pts) >= 2:
         a, b = min(pts, key=lambda d: d["time"]), max(pts, key=lambda d: d["time"])
         dp = (b["five_hour"] - a["five_hour"]) * 100
         if dp >= 2:
             return max(0.05, (b["cost"] - a["cost"]) / dp)
-    return cfg.review.usd_per_pct
+    from .usage_history import usd_per_pct as hist_usd_per_pct
+
+    return hist_usd_per_pct(cfg.review.usd_per_pct)[0]
 
 
 def probe(cfg: Config) -> None:
@@ -224,10 +230,68 @@ def budget_ok(cfg: Config, est_usd: float) -> tuple[bool, str]:
 
 
 def estimate_usd(cfg: Config, pages: int, cover: bool = False) -> float:
-    """pages 장을 검수(·손글씨)하는 데 드는 금액 어림(API 정가 기준). shuumatsu 41장 실측으로 맞춘 값."""
-    rc = cfg.review
-    per = 0.065 + (0.035 * max(1, rc.letter_rounds) if rc.extras else 0.0)
-    return pages * per + (0.07 * max(1, cfg.cover.rounds) if cover else 0.0)
+    """pages 장을 검수(·손글씨)하는 데 드는 금액 어림(API 정가 기준). 지난 작업들의 실측(logs/claude_usage.jsonl)에서
+    같은 모델·설정의 장당 금액을 쓰고, 기록이 모자라면 shuumatsu 41장 실측으로 맞춘 고정값을 쓴다."""
+    from .usage_history import estimate
+
+    return estimate(cfg, pages, cover)
+
+
+def _epoch(v: Any) -> float | None:
+    """resetsAt 값(epoch 초·밀리초 또는 ISO 문자열)을 epoch 초로."""
+    if v is None or v == "":
+        return None
+    if isinstance(v, (int, float)):
+        return float(v) / 1000 if v > 1e12 else float(v)
+    try:
+        f = float(v)
+        return f / 1000 if f > 1e12 else f
+    except (TypeError, ValueError):
+        pass
+    try:
+        from datetime import datetime
+
+        return datetime.fromisoformat(str(v).replace("Z", "+00:00")).timestamp()
+    except ValueError:
+        return None
+
+
+_RESETS_RE = re.compile(r"resets\s+(?:at\s+)?(\d{1,2})(?::(\d{2}))?\s*(am|pm)?", re.IGNORECASE)
+
+
+def _resets_from_text(text: str) -> float | None:
+    """'You've hit your limit · resets 3am (Asia/Seoul)' 같은 문구에서 다음 그 시각(로컬 시간)."""
+    m = _RESETS_RE.search(text or "")
+    if not m:
+        return None
+    from datetime import datetime, timedelta
+
+    h, mi, ap = int(m.group(1)), int(m.group(2) or 0), (m.group(3) or "").lower()
+    if ap == "pm" and h < 12:
+        h += 12
+    elif ap == "am" and h == 12:
+        h = 0
+    if h > 23 or mi > 59:
+        return None
+    now = datetime.now()
+    at = now.replace(hour=h, minute=mi, second=0, microsecond=0)
+    if at <= now:
+        at += timedelta(days=1)
+    return at.timestamp()
+
+
+def resets_at(cfg: Config) -> float | None:
+    """지금 막힌 한도가 풀리는 시각(epoch 초). 주간 사용률이 한도(review.max_usage_pct)에 닿았으면 주간 창,
+    아니면 5시간 창의 resetsAt. 사용률 기록이 없으면 한도 오류 문구에서 읽은 시각, 그것도 없으면 None."""
+    if LIMITS:
+        last = max(LIMITS, key=lambda d: d["time"])
+        limit = cfg.review.max_usage_pct or 100
+        week = last.get("seven_day")
+        if week is not None and week * 100 >= limit - 1 and _epoch(last.get("seven_day_resets")):
+            return _epoch(last.get("seven_day_resets"))
+        if _epoch(last.get("five_hour_resets")):
+            return _epoch(last.get("five_hour_resets"))
+    return Budget.resets
 
 
 def _is_limit_error(text: str) -> bool:
@@ -417,6 +481,7 @@ def call_claude(cfg: Config, content: list[dict[str, Any]], schema: dict[str, An
         msg_ = str(ev.get('result') or ev.get('subtype'))[:300]
         if _is_limit_error(msg_):
             Budget.hit = f"사용 한도에 걸림: {msg_[:120]}"
+            Budget.resets = _resets_from_text(msg_)
         return None, usage, f"claude 오류: {msg_}"
     data = ev.get("structured_output")
     if not isinstance(data, dict):

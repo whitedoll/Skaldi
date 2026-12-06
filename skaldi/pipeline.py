@@ -121,6 +121,9 @@ class Pipeline:
         self._pending: dict[str, set[str]] = {}   # 한도 때문에 못 한 Claude 단계 {장 이름: {review, letter, cover}}
         self.resume = False                   # --claude-resume: claude_pending.json 에 남은 Claude 단계만 다시 한다
         self._resume: dict[str, set[str]] | None = None
+        # --claude-wait: 작업 전 한도 어림이 모자라도 작업을 막지 않는다. 로컬 단계(탐지·번역·그리기)는 다 하고,
+        # 한도가 모자란 Claude 단계만 claude_pending.json 에 미뤄 둔다(GUI 가 한도가 풀린 뒤 --claude-resume 으로 이어서 한다)
+        self.defer_claude = False
 
     # ---- lazy loaders -------------------------------------------------
     @property
@@ -617,7 +620,14 @@ class Pipeline:
         ok, why = budget_ok(self.cfg, est)
         console.print(f"  Claude 예상 사용: 약 ${est:.2f}(API 정가 기준) — {why}", style="dim" if ok else "bold red",
                       markup=False)
+        if not ok and self.defer_claude:
+            console.print("  [yellow]한도가 모자라는 Claude 단계는 미뤄 두고 나머지를 먼저 처리합니다 "
+                          "(한도가 풀리면 이어서 합니다)[/yellow]")
+            return True
         if not ok:
+            from .review import resets_at
+
+            emit("limit", where="gate", reason=why, resets=resets_at(self.cfg))
             console.print("  [red]5시간 한도가 풀린 뒤 다시 실행하거나, review.max_usage_pct 를 올리거나, "
                           "Claude 검수·표지를 끄고 실행하세요[/red]")
         return ok
@@ -651,6 +661,10 @@ class Pipeline:
         else:
             left = self._pending
         if left:
+            from .review import resets_at
+
+            emit("limit", where="pending", pages=len(left), reason=Budget.hit or "한도 어림",
+                 resets=resets_at(self.cfg))
             p.parent.mkdir(parents=True, exist_ok=True)
             p.write_text(json.dumps({"reason": Budget.hit, "pages": {k: sorted(v) for k, v in sorted(left.items())}},
                                     ensure_ascii=False, indent=1), encoding="utf-8")
@@ -704,8 +718,11 @@ class Pipeline:
     def _report_tokens(self) -> None:
         """이번 작업의 토큰 합계를 찍는다. Claude 검수 합계는 늘 찍고, 로컬 LLM 은 합계 한 줄(--debug 면 단계·모델별까지).
         --debug 면 작업 폴더에 호출별 tokens.csv 를 남긴다."""
-        from .review import limits_line
+        from .review import LIMITS, limits_line
+        from .usage_history import record
 
+        # 다음 작업의 예상 사용량을 이 실측으로 어림하도록 남긴다(logs/claude_usage.jsonl)
+        record(self.cfg, TOKENS.rows, LIMITS, job=(self.result_dir or self.out).name)
         for i, ln in enumerate(TOKENS.claude_lines()):
             console.print(ln, style="bold magenta" if i == 0 else "dim", markup=False)
         if TOKENS.claude_lines() and (ll := limits_line()):

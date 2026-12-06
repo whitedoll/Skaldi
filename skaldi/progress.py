@@ -11,6 +11,8 @@ CLI 로 직접 쓸 때는 환경변수가 없으므로 아무것도 찍히지 �
   pages  total                                  — 현재 입력의 페이지 수
   page   index, total, name                     — 페이지 하나 시작
   stage  name                                   — 페이지 안의 단계(탐지·OCR·번역·렌더링…)
+  limit  where(gate|pending), reason, resets     — Claude 한도 때문에 못 한(미룬) 단계가 있다. resets 는 풀리는 시각
+                                                 (epoch 초, 모르면 null). GUI 가 그때까지 기다렸다 --claude-resume 으로 이어서 한다
   done   ok                                     — 전체 종료
 """
 from __future__ import annotations
