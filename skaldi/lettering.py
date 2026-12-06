@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 from pathlib import Path
 from typing import Any
 
@@ -49,12 +50,16 @@ _PROMPT = """일본 만화 한 페이지의 외침·신음·효과음 글자를 
 - style 이 plain 인 영역(원문이 인쇄체 — 후기·설명문 같은 긴 글)은 손글씨로 쓰지 않는다: 'NanumSquareRound'(400)로 원문처럼
   반듯하게 여러 줄로, 원문 글자 크기로 쓴다(기울기·크기 변화 없이). 아래 붓·크기 변화 규칙은 그 밖의 영역에만 쓴다.
 - 글꼴은 모두 'Nanum Brush Script'(붓펜 손글씨)로 통일한다. 이 글꼴은 획이 가늘다 — 굵은 원문이면 같은 색 stroke(글자
-  크기의 4~8%, stroke-linejoin round)를 채움 아래에 깔아 획을 두껍게 한다. ♡ 는 이 글꼴에 없으니 ♡ 만 'Jua' 로 쓴다.
+  크기의 4~8%, stroke-linejoin round)를 채움 아래에 깔아 획을 두껍게 한다. ♡·♥ 는 이 글꼴에 없으니 하트를 쓰는 <text> 에는
+  반드시 font-family="Jua" 를 붙인다.
   거칠기 필터(feTurbulence·feDisplacementMap)는 쓰지 않는다 — 획이 부서져 읽기 어려웠다.
 - 글자 크기를 과감하게 바꿔 자리를 채운다(글자를 하나씩 <text> 로). 글자마다 크기를 원문 글자 크기의 0.6~1.8 배 사이에서
   크게 달리하고, 기울기(-25~25°)·높낮이도 달리한다. 힘준 첫 글자나 끝 글자는 가장 크게(원문 글자의 1.5 배 이상), 늘어지는
   소리(엇·읏·~·♡)는 점점 작아지며 흐르게. 글자 수가 적어 자리가 남으면 글자를 키워 원문이 차지하던 높이·폭을 거의 다 채운다
   (원문 글자들의 바깥 상자와 번역 글자들의 바깥 상자가 비슷해야 한다). 글자끼리 살짝 맞닿을 만큼 붙이되 크게 겹치지 않게.
+  단 하트(♡·♥)는 이웃 글자에 닿지 않게 하트 크기의 10% 이상 띄운다. y 는 기준선이다: 붓글씨 받침(ㅇ·ㄹ·ㅅ 등)은 기준선 아래로
+  글자 크기의 15~35% 내려오고, Jua 하트는 기준선 위로 하트 크기의 75% 솟는다. 받침 있는 글자 아래에 하트를 쌓을 때는
+  하트의 y 를 (앞 글자 y + 앞 글자 크기×0.35 + 하트 크기×0.85) 이상으로 둔다.
 - 테두리는 원본을 따른다. 영역 목록의 outline 이 null 이고 조각에서도 원본 글자에 테두리가 없으면 테두리를 넣지 않는다
   (글자 채움만). 원본에 흰 테두리가 있으면 둥근 흰 stroke(글자 크기의 15~22%, stroke-linejoin round)를, 흰 테두리 바깥에
   검은 선이 한 겹 더 있으면 그것까지 그린다. 글자 색(fill)도 원본을 따른다(회색 채움+검은 선 같은 것도 그대로).
@@ -173,6 +178,169 @@ def compose(base: Image.Image, svg: str, font_files: list[str]) -> Image.Image:
     if logo.size != base.size:
         logo = logo.resize(base.size)
     return Image.alpha_composite(base.convert("RGBA"), logo).convert("RGB")
+
+
+# ---------------------------------------------------------------- 하트 띄우기
+# Claude 는 글자마다 기준선(y)만 정하고 잉크가 어디까지 차는지는 모른다. 붓글씨(Nanum Brush Script)는 받침이 기준선 아래로
+# 글자 크기의 15~35% 내려오고, 하트(Jua)는 기준선 위로 73% 솟아서, 세로로 쌓으면 하트가 위 글자 받침을 덮는다
+# (실제 작업 손글씨 하트 290개 중 29% 가 이웃 글자와 겹쳤다: 흥♡ 앙♡ 응♡ 헐♥). 그린 뒤 코드로 하트를 옮겨 틈을 둔다.
+HEARTS = "♡♥❤"
+HEART_FONT = "Jua"                  # 붓글씨에는 ♡·♥ 자형이 없다. 빠지면 resvg 가 아무 글꼴이나 골라 대신 그린다
+HEART_GAP = 0.10                    # 하트와 이웃 글자 잉크 사이에 둘 틈(하트 크기 대비)
+HEART_MAX_SHIFT = 0.8               # 하트를 옮길 수 있는 거리 상한(하트 크기 대비). 더 멀면 줄여 본다
+_TEXT_RE = re.compile(r"<text\b([^>]*)>([^<]*)</text>")
+
+
+def _is_heart(t: str) -> bool:
+    t = t.strip()
+    return bool(t) and all(c in HEARTS for c in t)
+
+
+def _heart_font(attrs: str) -> str:
+    if "font-family" in attrs:
+        return attrs
+    return f' font-family="{HEART_FONT}"' + attrs
+
+
+def _render_alpha(svg: str, font_files: list[str]) -> np.ndarray:
+    """글자 채움만 그린 알파(테두리 stroke 는 빼고 잰다: 흰 테두리끼리 맞닿는 것은 괜찮다)."""
+    import io
+
+    import resvg_py
+
+    flat = re.sub(r'stroke-width\s*=\s*"[^"]*"', 'stroke-width="0"', svg)
+    flat = re.sub(r"stroke-width\s*:\s*[^;\"']+", "stroke-width:0", flat)
+    png = resvg_py.svg_to_bytes(svg_string=flat, font_files=font_files, skip_system_fonts=True)
+    return np.asarray(Image.open(io.BytesIO(bytes(png))).convert("RGBA"))[:, :, 3] > 40
+
+
+def _keep_texts(svg: str, keep) -> str:
+    """keep(번호, 속성, 글자) 가 False 인 <text> 는 글자를 비운다(자리·순서는 그대로)."""
+    i = -1
+
+    def sub(m: re.Match) -> str:
+        nonlocal i
+        i += 1
+        return m.group(0) if keep(i, m.group(1), m.group(2)) else f"<text{m.group(1)}></text>"
+
+    return _TEXT_RE.sub(sub, svg)
+
+
+def _place(heart: np.ndarray, dt: np.ndarray, gap: float, size: float, away: tuple[float, float],
+           allowed: np.ndarray | None = None) -> tuple[float, float, float] | None:
+    """하트 마스크를 (dx, dy) 옮기고 s 배 줄였을 때 다른 잉크와 gap 이상 떨어지는 가장 가까운 자리. (dx, dy, s) 또는 None.
+    allowed 가 있으면 하트가 그 안(원문 영역 상자 둘레)에만 놓인다 — 말풍선 밖 그림 위로 밀려나지 않게.
+
+    away 쪽(이웃 잉크 반대편)을 먼저, 그다음 그 둘레 방향을 본다. 같은 거리면 away 에 가까운 방향을 고른다."""
+    h, w = dt.shape
+    ys, xs = np.nonzero(heart)
+    cx, cy = xs.mean(), ys.mean()
+    base = np.arctan2(away[1], away[0])
+    best = None
+    for s in (1.0, 0.85, 0.7):
+        px, py = cx + (xs - cx) * s, cy + (ys - cy) * s
+        step = max(1.0, size * 0.03)
+        for k in range(0, int(HEART_MAX_SHIFT * size / step) + 1):
+            r = k * step
+            for da in ((0.0,) if r == 0 else (0, 0.4, -0.4, 0.8, -0.8, 1.3, -1.3)):
+                a = base + da
+                dx, dy = r * np.cos(a), r * np.sin(a)
+                qx, qy = np.round(px + dx).astype(int), np.round(py + dy).astype(int)
+                if qx.min() < 0 or qy.min() < 0 or qx.max() >= w or qy.max() >= h:
+                    continue
+                if allowed is not None and not allowed[qy, qx].all():
+                    continue
+                if dt[qy, qx].min() >= gap:
+                    cost = r * (1 + 0.3 * abs(da))
+                    if best is None or cost < best[0]:
+                        best = (cost, dx, dy, s)
+            if best is not None:
+                return best[1], best[2], best[3]
+    return None
+
+
+def fix_hearts(svg: str, font_files: list[str], boxes: list[list[int]] | None = None) -> tuple[str, int]:
+    """하트에 글꼴(Jua)을 채우고, 이웃 글자 잉크와 겹치거나 너무 붙은 하트를 옮겨(모자라면 조금 줄여) 틈을 둔다.
+    (고친 SVG, 옮긴 하트 수). 같은 하트가 테두리 무리·채움 무리에 두 번 들어 있으면 함께 옮긴다.
+    boxes(손글씨 영역 상자들)를 주면 하트는 원래 놓인 상자(둘레 15% 여유) 밖으로 옮기지 않는다."""
+    if not svg or not any(c in svg for c in HEARTS):
+        return svg, 0
+    svg = _TEXT_RE.sub(lambda m: f"<text{_heart_font(m.group(1))}>{m.group(2)}</text>" if _is_heart(m.group(2))
+                       else m.group(0), svg)
+    texts = [(m.group(1), m.group(2)) for m in _TEXT_RE.finditer(svg)]
+    num = lambda a, k: (re.search(rf'\b{k}="([-\d.]+)"', a) or [None, None])[1]   # noqa: E731
+    groups: dict[tuple, list[int]] = {}         # 같은 자리·같은 글자의 하트 → <text> 번호들
+    for i, (a, t) in enumerate(texts):
+        if _is_heart(t):
+            groups.setdefault((num(a, "x"), num(a, "y"), t.strip(), num(a, "font-size")), []).append(i)
+    moves: dict[int, str] = {}
+    try:
+        for idx in groups.values():
+            mine = set(idx)
+            heart = _render_alpha(_keep_texts(svg, lambda i, a, t: i in mine), font_files)
+            if not heart.any():
+                continue
+            others = _render_alpha(_keep_texts(svg, lambda i, a, t: i not in mine), font_files)
+            if not others.any():
+                continue
+            ys, xs = np.nonzero(heart)
+            size = float(max(xs.max() - xs.min(), ys.max() - ys.min()) + 1)
+            gap = max(2.0, HEART_GAP * size)
+            dt = cv2.distanceTransform((~others).astype(np.uint8), cv2.DIST_L2, 3)
+            if dt[heart].min() >= gap:
+                continue
+            # 이웃 잉크(하트 둘레 1.5배 안)의 무게중심 반대쪽으로 민다
+            cx, cy = xs.mean(), ys.mean()
+            r = int(size * 1.5)
+            y1, y2, x1, x2 = max(0, int(cy) - r), int(cy) + r, max(0, int(cx) - r), int(cx) + r
+            ny, nx = np.nonzero(others[y1:y2, x1:x2])
+            away = (cx - (nx.mean() + x1), cy - (ny.mean() + y1)) if len(nx) else (0.0, 1.0)
+            if abs(away[0]) + abs(away[1]) < 1e-6:
+                away = (0.0, 1.0)
+            allowed = None
+            if boxes:
+                H, W = heart.shape
+                allowed = np.zeros((H, W), bool)
+                for b in boxes:
+                    bx1, by1, bx2, by2 = b
+                    if not (bx1 - size <= cx <= bx2 + size and by1 - size <= cy <= by2 + size):
+                        continue                        # 이 하트와 상관없는 영역
+                    p = int(0.15 * max(bx2 - bx1, by2 - by1)) + 2
+                    allowed[max(0, by1 - p):by2 + p, max(0, bx1 - p):bx2 + p] = True
+                allowed |= heart                        # 지금 자리는 늘 허용(원래 상자를 조금 벗어나 그렸어도)
+            got = _place(heart, dt, gap, size, away, allowed)
+            if got is None:
+                continue
+            dx, dy, s = got
+            # SVG transform 목록은 왼쪽이 바깥쪽이다: 기존 변환(회전 등)을 다 한 뒤 하트 중심 기준으로 줄이고 옮긴다
+            t = f"translate({dx:.1f} {dy:.1f})"
+            if s < 1.0:
+                t += f" translate({cx:.1f} {cy:.1f}) scale({s:.2f}) translate({-cx:.1f} {-cy:.1f})"
+            for i in idx:
+                moves[i] = t
+    except Exception:  # noqa: BLE001  재기에 실패하면 글꼴만 채운 SVG 를 그대로 쓴다
+        return svg, 0
+    if not moves:
+        return svg, 0
+
+    def add_transform(i: int, a: str, t: str) -> str:
+        if i not in moves:
+            return f"<text{a}>{t}</text>"
+        m = re.search(r'\btransform="([^"]*)"', a)
+        if m:
+            a = a[:m.start()] + f'transform="{moves[i]} {m.group(1)}"' + a[m.end():]
+        else:
+            a += f' transform="{moves[i]}"'
+        return f"<text{a}>{t}</text>"
+
+    k = -1
+
+    def sub(m: re.Match) -> str:
+        nonlocal k
+        k += 1
+        return add_transform(k, m.group(1), m.group(2))
+
+    return _TEXT_RE.sub(sub, svg), len({tuple(v) for v in groups.values() if v[0] in moves})
 
 
 def _crop(img: Image.Image, b: list[int], pad: float = 0.15) -> Image.Image:
@@ -302,6 +470,9 @@ def design(cfg: Config, src: Path, original: Image.Image, erased: Image.Image, r
             usages.append(usage)
         if not err and new and new.get("svg"):
             svg = new["svg"]
+    svg, moved = fix_hearts(svg, files, [r.box for r in rs])   # 위 글자 받침을 덮은 하트를 옮겨 틈을 둔다
+    if moved:
+        log(f"  붙거나 겹친 하트 {moved}개를 띄웠습니다")
     return _merge(svg, extra, w, h) if extra else svg, usages, ""
 
 
@@ -311,7 +482,14 @@ def apply_cached(cfg: Config, eraser, original: Image.Image, rendered: Image.Ima
     lt = page.lettering or {}
     if not rs or lt.get("sig") != signature(rs) or not lt.get("svg"):
         return None
+    files = _font_files(cfg)
+    if not lt.get("hearts_fixed"):                 # 예전에 그려 둔 SVG 도 다시 그릴 때 하트를 띄운다(Claude 는 안 부른다)
+        try:
+            lt["svg"], _ = fix_hearts(lt["svg"], files, [r.box for r in rs])
+        except Exception:  # noqa: BLE001
+            pass
+        lt["hearts_fixed"] = True
     try:
-        return compose(erase(cfg, eraser, original, rendered, page, rs), lt["svg"], _font_files(cfg))
+        return compose(erase(cfg, eraser, original, rendered, page, rs), lt["svg"], files)
     except Exception:  # noqa: BLE001  깨진 SVG 면 손글씨 없이 둔다
         return None
