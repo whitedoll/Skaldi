@@ -250,6 +250,10 @@ class CoverCfg(BaseModel):
                                         # (표지는 한 장뿐이라 2회를 기본으로 둔다)
     min_area: float = 0.005             # 분할 모델 글자 중 상자가 페이지의 이 비율 이상인 것만 지우고 다시 그린다. 0.02 면 부제 줄이
                                         # 따로 잡힐 때 빠졌다(shuumatsu 표지). 그림 속 작은 글자·작가명은 이보다 작다
+    locate: str = "vlm"                 # 지울 자리 찾기: vlm(로컬 비전 모델이 글자 자리를 찾고 그 안의 획을 지움) | seg(분할 모델만)
+                                        # 분할 모델은 장식 로고 제목을 35장 중 10장 통째로 놓쳤다. vlm 이 실패하면 seg 로 물러난다
+    locate_model: str = "qwen3-vl:30b-a3b-instruct"   # 17장 비교에서 17/17, 상자가 가장 꼭 맞았다(표지당 8~22초)
+    locate_long_side: int = 1024        # 비전 모델에 보내는 이미지 긴 변
     lama_size: int = 1024               # (big_lama 일 때만) 지울 때 페이지 긴 변. 제목처럼 큰 자리는 줄여 메워야 얼룩이 덜 남는다
     lama_feather: int = 3
     image_long_side: int = 1568         # Claude 에 보내는 이미지 긴 변

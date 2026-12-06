@@ -90,6 +90,9 @@ cover:                          # 표지(첫 장) 제목 로고를 Claude CLI �
   model: sonnet                 # 시험에서 sonnet 이 opus 보다 나았다(opus 는 권수 배지를 덮고 2.5배 비쌌다)
   rounds: 2                     # 그린 결과를 보여 주고 고치게 하는 횟수. 회당 sonnet 약 $0.06(API 정가 기준)
   min_area: 0.005               # 분할 모델 글자 중 상자가 페이지의 이 비율 이상인 것(제목·부제·띠 문구)만 지우고 다시 그린다
+  locate: vlm                   # 지울 자리 찾기: vlm(로컬 비전 모델이 제목·부제·문구 자리를 찾고 그 안의 획만 지운다) | seg(분할 모델만)
+                                # 분할 모델은 장식 로고 제목을 3분의 1쯤 통째로 놓친다. vlm 이 실패하면 seg 로 물러난다
+  locate_model: qwen3-vl:30b-a3b-instruct   # ollama pull qwen3-vl:30b-a3b-instruct (19GB). 기본 태그 :30b 는 생각 전용판이라 안 된다
 
 review:                         # Claude CLI(claude -p)로 장마다 번역·깔끔함 검수. GUI 'Claude 검수' 체크, CLI --review
   enabled: false
