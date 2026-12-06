@@ -44,4 +44,14 @@ FFCResNetGenerator 와 같은 구조)은 원본 LaMa 의 구조를 이 프로젝
 ## 그 밖의 모델
 
 - 분할 모델(koharu)은 Manga109 로 학습된 학술·비상업 용도 모델이다(README '주의').
-- 글꼴은 `fonts/`, `fonts/sfx/` 의 OFL 무료 글꼴이다(각 OFL 파일 참고).
+- 글꼴은 `fonts/`, `fonts/sfx/`, `fonts/display/` 의 OFL 무료 글꼴이다(각 OFL 파일 참고).
+- 표지 로고 비전 모델(`cover.locate_model`, 기본 Qwen3-VL 30B-A3B)은 Ollama 로 받아 쓴다. 저장소에 넣지 않는다.
+
+## 표지 로고용 글꼴 (`fonts/display/`)
+
+2026-12-06 에 [google/fonts](https://github.com/google/fonts) 의 `ofl/` 에서 받았다. 모두 **SIL Open Font License 1.1** 이다.
+글꼴로 그린 결과 이미지는 상업적으로 써도 되고 배포해도 된다. 글꼴 파일을 함께 배포할 때는 OFL 파일을 같이 넣어야 하며,
+글꼴 파일만 따로 파는 것은 안 된다. 각 글꼴의 저작권자는 같은 폴더의 `OFL-<이름>.txt` 첫 줄에 있다.
+
+Bagel Fat One, Black And White Picture, Cute Font, Diphylleia, Dongle(Bold), East Sea Dokdo, Gasoek One,
+Grandiflora One, Gugi, Hi Melody, Kirang Haerang, Moirai One, Poor Story, Single Day, Song Myung, Stylish, Yeon Sung
