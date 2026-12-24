@@ -184,6 +184,17 @@ class FrontMatterCfg(BaseModel):
     claude_image_side: int = 640    # 장마다 보내는 이미지 긴 변(px). 8장이면 입력 약 8천 토큰
 
 
+class WordlessCfg(BaseModel):
+    """책 뒷부분의 대사 없는 장(그림만, 또는 효과음만)은 번역·검수하지 않고 원본을 둔다.
+
+    그림만 있는 장은 보통 책 절반을 넘긴 뒤(권말 일러스트·후기 컷 등)에 나온다. 탐지·분할·OCR 만 돌려
+    판정하고, 대사가 없으면 Ollama·지우기·그리기·Claude 검수를 모두 건너뛴다. 효과음은 분할 모델 판정
+    (layout.mark_sfx)으로 가린다. 분할 모델이 효과음으로 못 본 손글씨를 OCR 이 헛읽으면 대사로 쳐서
+    그 장은 평소처럼 처리한다(놓치는 쪽보다 처리하는 쪽으로 틀린다)."""
+    skip: bool = True
+    after: float = 0.5              # 책 앞에서부터 이 비율을 넘긴 장만 본다 (0 이면 모든 장, 0.5 면 뒤 절반)
+
+
 class AnyTextCfg(BaseModel):
     repo: str = "tolgacangoz/anytext"
     controlnet_repo: str = "tolgacangoz/anytext-controlnet"
@@ -222,6 +233,13 @@ class ReviewCfg(BaseModel):
     find_missed: bool = True            # 어느 상자에도 안 든 글자를 Claude 가 찾아 보탠다
     letter_rounds: int = 1              # 손글씨 SVG 를 그린 뒤 보여 주고 고치게 하는 횟수(1 이면 한 번 그리고 끝, 기본).
                                         # 2 면 장마다 Claude 호출이 하나 늘어 사용량이 약 2배(GUI·CLI --letter-rounds)
+    letter_backend: str = "local"       # 손글씨를 누가 그리나: local(로컬 모델이 먼저, 실패하거나 큰 글씨가 있는 장만 Claude) | claude
+                                        # GUI '손글씨를 로컬 모델로', CLI --letter-local/--no-letter-local
+    letter_local_model: str = "hf.co/unsloth/Qwen3.8-27B-GGUF:UD-Q2_K_XL"   # Q4(17GB)는 12GB 카드에 반만 올라가 두 배 느리다
+    letter_local_ctx: int = 8192        # 늘리면 GPU 에 덜 올라가 느려진다
+    letter_claude_area: float = 0.02    # 영역 하나가 페이지의 이 비율 이상인 장은 Claude 가 그린다(실측 396장 중 11%). 0 이면 끔
+    polish: bool = True                 # 검수가 끝나면 한 권 대사를 이어 읽고 말투·호칭·이름·흐름을 맞춘다(dialogue.py).
+                                        # 67장에 $0.19. GUI '대사 다듬기', CLI --polish/--no-polish
     max_usage_pct: float = 90           # 5시간·주간 사용률이 이를 넘을 것 같으면 Claude 단계를 시작하지 않거나 멈춘다(0 이면 끔)
     usd_per_pct: float = 0.30           # 사용률 1%p 에 드는 금액 어림(API 정가 기준, Pro 실측 0.30~0.35). 작업 중 실측으로 바뀐다
     week_ratio: float = 0.25            # 5시간 1%p 가 주간에서는 이만큼 움직인다(어림)
@@ -277,6 +295,7 @@ class Config(BaseModel):
     erase: EraseCfg = EraseCfg()
     render: RenderCfg = RenderCfg()
     frontmatter: FrontMatterCfg = FrontMatterCfg()
+    wordless: WordlessCfg = WordlessCfg()
     layout: LayoutCfg = LayoutCfg()
     perf: PerfCfg = PerfCfg()
     review: ReviewCfg = ReviewCfg()

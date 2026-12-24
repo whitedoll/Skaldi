@@ -32,7 +32,9 @@ MAX_WAIT = 8 * 24 * 3600    # 이보다 오래 기다려야 하면(주간 한도
 # 실행 한 건을 이루는 값들(GUI 실행 탭의 입력·체크박스와 같은 순서)
 SPEC_KEYS = ["paths_text", "out_root", "config_name", "renderer", "force", "rerender", "debug", "as_zip",
              "skip_front", "free_horizontal", "match_font", "review", "review_model", "vertical_text", "cover",
-             "sfx", "letter_rounds", "claude_resume", "wait_limit"]
+             "sfx", "letter_rounds", "claude_resume", "wait_limit", "skip_wordless",
+             "letter_local", "polish"]
+# skip_wordless·letter_local·polish 는 맨 뒤에 붙였다. 예전에 저장한 예약(값이 없음)은 기본값 True 로 돈다
 
 
 def split_paths(text: str) -> list[str]:
@@ -65,6 +67,8 @@ def build_cmd(spec: dict[str, Any], targets: list[str], resume: bool = False) ->
         flags.append("--zip")           # 폴더 입력도 zip 으로 (zip/cbz 입력은 원래부터 zip 으로 나온다)
     if not spec.get("skip_front", True):
         flags.append("--no-skip-front")
+    if not spec.get("skip_wordless", True):
+        flags.append("--no-skip-wordless")
     review = bool(spec.get("review"))
     # 체크박스는 설정 파일 값으로 채워 두었다가 사용자가 바꾼 상태를 그대로 넘긴다(설정 파일보다 우선)
     flags += ["--free-horizontal" if spec.get("free_horizontal") else "--no-free-horizontal",
@@ -73,7 +77,9 @@ def build_cmd(spec: dict[str, Any], targets: list[str], resume: bool = False) ->
               "--vertical-text" if spec.get("vertical_text") else "--no-vertical-text",
               "--cover" if spec.get("cover") else "--no-cover",
               "--sfx" if spec.get("sfx") else "--no-sfx",
-              "--letter-rounds", str(int(spec.get("letter_rounds") or 1))]
+              "--letter-rounds", str(int(spec.get("letter_rounds") or 1)),
+              "--letter-local" if spec.get("letter_local", True) else "--no-letter-local",
+              "--polish" if spec.get("polish", True) else "--no-polish"]
     if resume or spec.get("claude_resume"):
         flags.append("--claude-resume")
     if spec.get("wait_limit"):
@@ -277,6 +283,8 @@ def estimate_spec(spec: dict[str, Any]) -> dict[str, Any]:
         cfg.review.model = spec["review_model"]
     cfg.review.extras = bool(spec.get("sfx"))
     cfg.review.letter_rounds = max(1, int(spec.get("letter_rounds") or 1))
+    cfg.review.letter_backend = "local" if spec.get("letter_local", True) else "claude"
+    cfg.review.polish = bool(spec.get("polish", True))
     hist = load()
     review_usd, letter_usd, basis = per_page(cfg, hist)
     front = 2 if spec.get("skip_front", True) else 0          # 앞장(표지·속표지)은 검수하지 않는다(대략 2장)

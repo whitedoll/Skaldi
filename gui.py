@@ -351,16 +351,16 @@ def idle_html(msg: str = "실행을 누르면 여기에 진행 상황이 표시�
 REVIEW_MODELS = ["sonnet", "opus", "haiku"]
 
 
-def config_toggles(config_name: str) -> tuple[bool, bool, bool, str, bool, bool, bool, int]:
+def config_toggles(config_name: str) -> tuple[bool, bool, bool, str, bool, bool, bool, int, bool, bool]:
     """설정 파일의 (세로 글 가로쓰기, 원문 글꼴 따라가기, Claude 검수, 검수 모델, 세로쓰기 허용, 표지 다시 그리기,
-    효과음·신음 번역). 체크박스 처음 값으로 쓴다."""
+    효과음·신음 번역, 식자 횟수, 손글씨 로컬, 대사 다듬기). 체크박스 처음 값으로 쓴다."""
     try:
         c = load_config(ROOT / (config_name or "config.yaml"))
     except Exception:  # noqa: BLE001  (깨진 설정 파일이라도 화면은 뜨게)
-        return False, False, False, "sonnet", False, False, False, 1
+        return False, False, False, "sonnet", False, False, False, 1, True, True
     return (c.render.free_vertical == "horizontal", c.render.match_font, c.review.enabled,
             c.review.model or "sonnet", c.render.vertical_text, c.cover.enabled, c.review.extras,
-            max(1, c.review.letter_rounds))
+            max(1, c.review.letter_rounds), c.review.letter_backend == "local", c.review.polish)
 
 
 def run_pipeline(*values):
@@ -590,7 +590,10 @@ def build() -> gr.Blocks:
                                      info="zip/cbz 입력은 원래부터 zip 으로 나온다. 폴더 입력도 zip 으로 만든다")
                 front_cb = gr.Checkbox(label="표지·속표지 건너뛰기", value=True,
                                        info="앞장은 번역하지 않고 원본을 그대로 둔다. 끄면 앞장도 번역한다")
-            _fh, _mf, _rv, _rm, _vt, _cv, _sx, _lr = config_toggles("config.yaml")
+                wordless_cb = gr.Checkbox(label="대사 없는 뒷장 건너뛰기", value=True,
+                                          info="책 절반 이후(wordless.after)에서 그림만·효과음만 있는 장은 "
+                                               "번역·Claude 검수 없이 원본을 둔다. 끄면 그런 장도 평소처럼 처리한다")
+            _fh, _mf, _rv, _rm, _vt, _cv, _sx, _lr, _ll, _pl = config_toggles("config.yaml")
             with gr.Row():
                 horiz_cb = gr.Checkbox(label="말풍선 밖 세로 글 가로쓰기", value=_fh,
                                        info="긴 세로 나레이션·대사를 원문 자리 근처에 가로로 쓰고 흰 외곽선 띠까지 지운다. "
@@ -611,6 +614,11 @@ def build() -> gr.Blocks:
                                           "손글씨로 다시 그린다. 그런 장은 약 $0.15 더 든다(sonnet, API 정가 기준)")
                 letter_dd = gr.Dropdown([1, 2, 3], value=_lr, label="손글씨 식자 횟수",
                                         info="그린 뒤 보여 주고 고치는 횟수. 1 이 기본, 2 부터 장마다 사용량이 약 2배")
+                letter_local_cb = gr.Checkbox(label="손글씨를 로컬 모델로", value=_ll,
+                                              info="내 GPU 의 qwen3.8 이 그린다(쪽당 약 16초, Claude 사용량 없음). 실패하거나 "
+                                                   "큰 글씨가 있는 장만 Claude 가 그린다. 끄면 모두 Claude 가 그린다")
+                polish_cb = gr.Checkbox(label="대사 다듬기 (한 권 이어 읽기, 검수 뒤)", value=_pl,
+                                        info="검수가 끝나면 한 권 대사를 Claude 가 이어 읽고 말투·호칭·이름 표기를 맞춘다. 한 권에 약 $0.2")
                 resume_cb = gr.Checkbox(label="남은 Claude 작업 이어서 하기", value=False,
                                         info="한도 때문에 못 한 검수·손글씨·표지만 다시 한다(5시간 한도가 풀린 뒤). "
                                              "같은 입력을 고르고 켜서 실행")
@@ -653,10 +661,11 @@ def build() -> gr.Blocks:
             up.upload(accept_upload, [up, path], path)
             out_btn.click(lambda cur: pick_out(cur), out_box, out_box, queue=False)
             cfg_dd.change(lambda name: config_toggles(name), cfg_dd,
-                          [horiz_cb, font_cb, review_cb, review_dd, vert_cb, cover_cb, sfx_cb, letter_dd], queue=False)
+                          [horiz_cb, font_cb, review_cb, review_dd, vert_cb, cover_cb, sfx_cb, letter_dd,
+                           letter_local_cb, polish_cb], queue=False)
             spec_inputs = [path, out_box, cfg_dd, renderer, force, rerender, debug_cb, zip_cb, front_cb,
                            horiz_cb, font_cb, review_cb, review_dd, vert_cb, cover_cb, sfx_cb, letter_dd, resume_cb,
-                           wait_cb]                     # 순서는 runner.SPEC_KEYS 와 같다
+                           wait_cb, wordless_cb, letter_local_cb, polish_cb]        # 순서는 runner.SPEC_KEYS 와 같다
             run_btn.click(run_pipeline, spec_inputs, [prog, log])
             est_btn.click(estimate_text, spec_inputs, est_box, queue=False)
             sched_btn.click(add_schedule, [when_box, until_box, *spec_inputs], [sched_msg, sched_tbl], queue=False)

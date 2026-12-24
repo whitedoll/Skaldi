@@ -19,7 +19,7 @@ from pathlib import Path
 
 from .config import load_config
 from .export import export_result
-from .pipeline import Pipeline, ClaudeBudgetError
+from .pipeline import Pipeline, ClaudeBudgetError, NothingToResumeError
 from .progress import emit
 from .render import resolve_names
 
@@ -78,6 +78,9 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--no-skip-front", action="store_true",
                     help="표지·속표지 자동 건너뛰기를 끄고 앞장도 번역한다 "
                          "(기본값은 config 의 frontmatter.skip)")
+    ap.add_argument("--no-skip-wordless", action="store_true",
+                    help="책 뒷부분(wordless.after 이후)의 대사 없는 장(그림만·효과음만)도 번역·검수한다 "
+                         "(기본값은 config 의 wordless.skip)")
     ap.add_argument("--debug", action="store_true",
                     help="작업 폴더(<이름>_ko/)에 중간 산출물(src·json·clean)을 남기고 debug/ 에 글자 상자·"
                          "말풍선 상자·글자 자리를 겹쳐 그린 그림도 남긴다. 없으면 결과(zip 또는 이미지)만 남는다")
@@ -104,6 +107,11 @@ def main(argv: list[str] | None = None) -> int:
                          "주지 않으면 설정 파일의 review.extras")
     ap.add_argument("--letter-rounds", type=int, default=None,
                     help="손글씨 식자를 그린 뒤 보여 주고 고치게 하는 횟수(기본 1, 2 면 사용량 약 2배). 주지 않으면 review.letter_rounds")
+    ap.add_argument("--letter-local", action=argparse.BooleanOptionalAction, default=None,
+                    help="손글씨를 로컬 모델(review.letter_local_model)이 먼저 그리고, 실패하거나 큰 글씨가 있는 장만 Claude 가 "
+                         "그린다(--no-letter-local 이면 모두 Claude). 주지 않으면 review.letter_backend")
+    ap.add_argument("--polish", action=argparse.BooleanOptionalAction, default=None,
+                    help="검수가 끝난 뒤 한 권 대사를 이어 읽고 말투·호칭·이름을 맞춘다(한 권에 약 $0.2). 주지 않으면 review.polish")
     ap.add_argument("--claude-max-usage", type=float, default=None,
                     help="Claude 5시간·주간 사용률이 이 %% 를 넘을 것 같으면 Claude 단계를 시작하지 않거나 멈춘다(기본 90, 0 이면 끔)")
     ap.add_argument("--claude-resume", action="store_true",
@@ -134,6 +142,10 @@ def main(argv: list[str] | None = None) -> int:
         cfg.review.extras = args.sfx
     if args.letter_rounds is not None:
         cfg.review.letter_rounds = max(1, args.letter_rounds)
+    if args.letter_local is not None:
+        cfg.review.letter_backend = "local" if args.letter_local else "claude"
+    if args.polish is not None:
+        cfg.review.polish = args.polish
     if args.claude_max_usage is not None:
         cfg.review.max_usage_pct = args.claude_max_usage
     if args.claude_resume:
@@ -149,6 +161,8 @@ def main(argv: list[str] | None = None) -> int:
     # 건너뛰면 당황스러우므로 앞장 판정을 끈다.
     if args.no_skip_front or args.files:
         cfg.frontmatter.skip = False
+    if args.no_skip_wordless or args.files:      # 장을 직접 골랐으면 그 장을 처리하려는 것이다
+        cfg.wordless.skip = False
     if args.out and len(args.inputs) > 1:
         print("--out 은 입력이 하나일 때만 쓸 수 있습니다. 여러 개면 --out-root 를 쓰세요.", file=sys.stderr)
         return 2
@@ -181,7 +195,7 @@ def main(argv: list[str] | None = None) -> int:
                     pipe.run_archive(target, renderers, rerender=args.rerender, force=args.force,
                                      files=[Path(f) for f in args.files] if args.files else None,
                                      export_renderer=args.export)
-                except ClaudeBudgetError as e:
+                except (ClaudeBudgetError, NothingToResumeError) as e:
                     print(f"! {e}", flush=True)
                     failed += 1
                 continue
@@ -194,7 +208,7 @@ def main(argv: list[str] | None = None) -> int:
             try:
                 result = pipe.run_dir(target, renderers, rerender=args.rerender, force=args.force, files=files,
                                       out_dir=args.out, as_zip=args.zip, export_renderer=args.export)
-            except ClaudeBudgetError as e:
+            except (ClaudeBudgetError, NothingToResumeError) as e:
                 print(f"! {e}", flush=True)
                 failed += 1
                 continue

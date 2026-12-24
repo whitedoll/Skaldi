@@ -95,8 +95,17 @@ _EXTRA_PART = """
    그림 속 배경 글씨처럼 번역할 필요 없는 것은 넣지 않는다."""
 
 
+# 한 권 대사 다듬기(dialogue.py)를 할 때만 붙인다: 그림을 보는 김에 누가 말했는지 적게 한다
+_SPEAKERS_SCHEMA = {"type": "array", "items": {"type": "object", "properties": {
+    "id": {"type": "integer"}, "who": {"type": "string"}}, "required": ["id", "who"]}}
+_SPEAKERS_PART = """
+말한 사람(speakers): 위 원문·번역 쌍(과 translate 로 정한 영역)마다 말풍선 꼬리와 그림을 보고 누가 한 말인지 who 에 아주 짧게 적는다.
+이름이 나오면 이름, 모르면 겉모습(예: 안경 남자, 긴 머리 여자), 독백이면 '이름(생각)', 나레이션이면 '나레이션', 모르겠으면 '?'."""
+
+
 @dataclass
 class ReviewResult:
+    speakers: list[dict[str, Any]] = field(default_factory=list)
     fixes: list[dict[str, Any]] = field(default_factory=list)
     issues: list[dict[str, Any]] = field(default_factory=list)
     colors: list[dict[str, Any]] = field(default_factory=list)
@@ -582,15 +591,20 @@ def review_page(cfg: Config, page: Page, original: Path, rendered: Path) -> Revi
                                         scale=scale)
     text = _PROMPT.format(target=cfg.translate.target_lang, pairs=json.dumps(pairs, ensure_ascii=False),
                           extra_part=extra_part)
+    schema = _SCHEMA
+    if rc.polish and rc.backend == "claude":
+        text += "\n" + _SPEAKERS_PART
+        schema = {**_SCHEMA, "properties": {**_SCHEMA["properties"], "speakers": _SPEAKERS_SCHEMA}}
     content = [_image_block(orig_img, rc.image_long_side), _image_block(rendered, rc.image_long_side)]
     if extra_part:
         content.append(_image_block(boxes_image(orig_img, page), rc.image_long_side))
     content.append({"type": "text", "text": text})
-    data, usage, err = call_claude(cfg, content, _SCHEMA, model=rc.model, effort=rc.effort, timeout=rc.timeout,
+    data, usage, err = call_claude(cfg, content, schema, model=rc.model, effort=rc.effort, timeout=rc.timeout,
                                    page=Path(page.source).name, stage=STAGE)
     if err:
         return ReviewResult(error=err, usage=usage)
-    return ReviewResult(fixes=[f for f in data.get("fixes") or [] if isinstance(f, dict)],
+    return ReviewResult(speakers=[s for s in data.get("speakers") or [] if isinstance(s, dict)],
+                        fixes=[f for f in data.get("fixes") or [] if isinstance(f, dict)],
                         issues=[i for i in data.get("issues") or [] if isinstance(i, dict)],
                         colors=[c for c in data.get("colors") or [] if isinstance(c, dict)],
                         extras=[e for e in data.get("extras") or [] if isinstance(e, dict)],
@@ -639,7 +653,8 @@ def apply_review(cfg: Config, page: Page, res: ReviewResult, original: Path | No
     lettered, dropped = _apply_extras(cfg, page, res, orig_arr)
     page.warnings = [w for w in page.warnings if not w.startswith("검수")]     # 다시 검수하면 옛 경고는 지운다
     page.review = {"colors": colored, "fixes": applied, "lettered": lettered, "dropped": dropped, "issues": res.issues, "error": res.error, "usage": res.usage,
-                   "applied": cfg.review.apply_fixes}
+                   "applied": cfg.review.apply_fixes,
+                   "speakers": {str(s.get("id")): str(s.get("who") or "")[:30] for s in res.speakers}}
     if res.error:
         page.warnings.append(f"검수 실패: {res.error}")
     for i in res.issues:

@@ -93,6 +93,10 @@ def _grow_to_columns(image: Image.Image, b: list[int], others: list[list[int]], 
     return [max(lo, x1), b[1], min(hi, x2), b[3]]
 
 
+class NothingToResumeError(RuntimeError):
+    """--claude-resume 인데 이 입력을 처리한 적이 없다(남은 Claude 작업도, 내보낼 렌더 결과도 없다)."""
+
+
 class ClaudeBudgetError(RuntimeError):
     """Claude 사용 한도가 모자랄 것 같아 작업을 시작하지 않는다."""
 
@@ -124,6 +128,9 @@ class Pipeline:
         # --claude-wait: 작업 전 한도 어림이 모자라도 작업을 막지 않는다. 로컬 단계(탐지·번역·그리기)는 다 하고,
         # 한도가 모자란 Claude 단계만 claude_pending.json 에 미뤄 둔다(GUI 가 한도가 풀린 뒤 --claude-resume 으로 이어서 한다)
         self.defer_claude = False
+        self._letters: list[tuple[Path, Page]] = []   # 책 끝에서 손글씨를 그릴 장(대사 다듬기 뒤에 한꺼번에)
+        self._book: dict[Path, Page] = {}     # 이번에 검수한 장(대사 다듬기에 쓴다)
+        self._wordless: dict[Path, str] = {}  # 대사 없는 뒷장 {장: 이유}. 원본을 두고 번역·검수를 건너뛴다
 
     # ---- lazy loaders -------------------------------------------------
     @property
@@ -186,6 +193,34 @@ class Pipeline:
         n = mark_sfx(page, items, (page.height, page.width))
         if n:
             console.print(f"  분할 모델이 효과음으로 본 {n}개는 원본을 둡니다", style="dim")
+
+    def wordless_reason(self, page: Page, items: list | None) -> str | None:
+        """대사가 없는 장이면 이유('글자 없음' / '효과음 N곳뿐')를, 대사가 있으면 None.
+
+        대사 = 글자(\\w)가 하나라도 읽혔고 분할 모델이 효과음으로 보지 않은 영역. '……' '!?' 뿐인 말풍선은
+        옮길 말이 없으므로 대사로 치지 않는다. 효과음 판정은 layout.sfx 설정과 상관없이 하고,
+        Page 를 바꾸지 않도록 복사본에 한다(뒤에 순서·분류 단계가 같은 판정을 다시 한다)."""
+        import copy
+        import re
+
+        from .layout import mark_sfx
+
+        p = copy.deepcopy(page)
+        if items:
+            mark_sfx(p, items, (p.height, p.width))
+        if any(r.category != "sfx" and re.search(r"\w", r.text_ja or "") for r in p.regions):
+            return None
+        n = sum(r.category == "sfx" for r in p.regions)
+        return f"효과음 {n}곳뿐" if n else "글자 없음"
+
+    def _keep_original(self, src: Path, renderers: list[str]) -> None:
+        """원본을 렌더 폴더에 그대로 복사한다. 내보내기가 렌더 폴더만 훑으므로(export._pairs) 빠지지 않게."""
+        for name in renderers:
+            dest = self.render_path(src, name)
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            if src in self._covered and dest.exists():
+                continue                    # Claude 가 다시 그린 표지는 원본으로 덮지 않는다
+            shutil.copy2(src, dest)
 
     def _missed_regions(self, items: list, regions: list[Region], image: Image.Image) -> list[Region]:
         """탐지기가 놓친 글 덩어리를 분할 모델 글자 마스크로 찾아 새 영역으로 만든다(layout.missed_text).
@@ -449,6 +484,7 @@ class Pipeline:
         t0 = time.time()
         emit("stage", name="압축 풀기")
         final = self.named_dir(archive)
+        self._check_resume(final, export_renderer or renderers[0])
         work = self._work_dir(final)
         src_dir = work / "src"
         with zipfile.ZipFile(archive) as zf:
@@ -487,6 +523,7 @@ class Pipeline:
         """폴더 입력. 작업 폴더를 남기면 결과는 <폴더>/<렌더러>/ 에 있고(예전과 같다),
         남기지 않으면 렌더 결과만 <폴더>/ 에 이미지로, --zip 이면 <폴더>.zip 으로 내보낸다."""
         final = out_dir or self.named_dir(input_dir)
+        self._check_resume(final, export_renderer or renderers[0])
         work = self._work_dir(final)
         self.out, self.result_dir = work, final
         try:
@@ -512,11 +549,18 @@ class Pipeline:
         return self.base_out / f"{name}{self.cfg.paths.output_suffix}"
 
     # ---- 작업 폴더 ------------------------------------------------------
+    def _check_resume(self, final: Path, renderer: str) -> None:
+        """이어서 하기인데 남은 작업 기록도 렌더 결과도 없으면, 작업 폴더를 만들기 전에 이유를 알리고 멈춘다."""
+        if self.resume and not (final / "claude_pending.json").exists() and not (final / renderer).is_dir():
+            raise NothingToResumeError(
+                "이어서 할 작업이 없습니다. 아직 처리한 적이 없는 입력이면 '남은 Claude 작업 이어서 하기'"
+                f"(--claude-resume)를 끄고 실행하세요 (찾은 자리: {final})")
+
     def _work_dir(self, final: Path) -> Path:
         """중간 산출물을 둘 폴더. keep_work 면 결과 자리 그대로, 아니면 그 옆의 임시 폴더.
         임시 폴더를 결과와 같은 드라이브에 두는 이유: clean/ 의 PNG 가 책 한 권에 수 GB 라
         시스템 임시 폴더(C:)로 보내면 공간이 모자라거나 드라이브를 건너 복사하게 된다."""
-        if self.keep_work:
+        if self.keep_work or self.resume:       # 이어서 하기는 결과 자리에 남겨 둔 작업 폴더(_discard_work)를 쓴다
             return final
         final.parent.mkdir(parents=True, exist_ok=True)
         return Path(tempfile.mkdtemp(prefix=f".{final.name}.work_", dir=final.parent))
@@ -560,6 +604,9 @@ class Pipeline:
         LIMITS.clear()
         Budget.reset()
         self._pending, self._resume = {}, None
+        self._wordless = {}
+        self._letters, self._book = [], {}
+        book = list(images)
         first = (list_images(input_dir) or [None])[0]
         if self.resume:
             self._resume = self._load_pending()
@@ -581,6 +628,7 @@ class Pipeline:
                     self._redraw_cover(first, renderers)
                 if images:
                     self._run_pages(images, glossary, renderers, True, False, {})
+                    self._finish_book(book, glossary, renderers)
             finally:
                 self.close()
                 self._save_pending()
@@ -604,6 +652,10 @@ class Pipeline:
             if cover_todo:
                 self._redraw_cover(first, renderers)    # 표지는 맨 앞에서: 한도가 차도 표지는 남는다
             self._run_pages(images, glossary, renderers, rerender, force, front)
+            self._finish_book(book, glossary, renderers)
+            if self._wordless:
+                console.print(f"  대사 없는 뒷장 {len(self._wordless)}장은 원본을 뒀습니다: "
+                              + ", ".join(p.name for p in self._wordless), style="dim", markup=False)
         finally:
             self.close()
             self._save_pending()
@@ -635,6 +687,13 @@ class Pipeline:
     def _mark(self, src: Path, stage: str) -> None:
         self._pending.setdefault(src.name, set()).add(stage)
 
+    def _unmark(self, src: Path, stage: str) -> None:
+        left = self._pending.get(src.name)
+        if left:
+            left.discard(stage)
+            if not left:
+                del self._pending[src.name]
+
     def _pending_path(self) -> Path:
         return self.out / "claude_pending.json"
 
@@ -653,8 +712,14 @@ class Pipeline:
         """못 한 Claude 단계를 작업 폴더에 남긴다(--claude-resume 이 읽는다). 다 했으면 지운다."""
         import json
 
+        from . import lettering as LT
         from .review import Budget
 
+        # 오류로 끊겨 책 끝 손글씨를 못 했으면 그것도 남긴다. 한도 때문이 아니므로 GUI 가 기다렸다 다시 돌게 하지는 않는다
+        crashed = [src for src, page in self._letters if (page.lettering or {}).get("sig") != LT.signature(LT.items(page))]
+        for src in crashed:
+            self._mark(src, "letter")
+        self._letters = []
         p = self._pending_path()
         if self._resume is not None:                 # 이어서 하기: 이번에 못 한 것만 남긴다
             left = {k: v for k, v in self._pending.items() if v}
@@ -663,12 +728,13 @@ class Pipeline:
         if left:
             from .review import resets_at
 
-            emit("limit", where="pending", pages=len(left), reason=Budget.hit or "한도 어림",
-                 resets=resets_at(self.cfg))
+            if not crashed:
+                emit("limit", where="pending", pages=len(left), reason=Budget.hit or "한도 어림",
+                     resets=resets_at(self.cfg))
             p.parent.mkdir(parents=True, exist_ok=True)
             p.write_text(json.dumps({"reason": Budget.hit, "pages": {k: sorted(v) for k, v in sorted(left.items())}},
                                     ensure_ascii=False, indent=1), encoding="utf-8")
-            console.print(f"[yellow]! Claude 단계 {len(left)}장을 못 했습니다({Budget.hit or '한도 어림'}). "
+            console.print(f"[yellow]! Claude 단계 {len(left)}장을 못 했습니다({Budget.hit or ('작업이 끊김' if crashed else '한도 어림')}). "
                           f"한도가 풀린 뒤 GUI '남은 Claude 작업 이어서 하기'(CLI --claude-resume)로 이어서 할 수 있습니다: "
                           f"{', '.join(sorted(left))}[/yellow]")
         elif p.exists():
@@ -760,6 +826,13 @@ class Pipeline:
                     emit("stage", name="탐지")
                     console.print(f"[cyan]{escape(src.name)}[/cyan] 탐지·OCR", markup=True)
                     prepared[src] = self.analyze_vision(src)
+                    # 책 뒷부분에서 대사가 없는 장은 여기서 멈춘다 (LLM·지우기·그리기·Claude 검수 모두 건너뜀)
+                    wl = self.cfg.wordless
+                    if wl.skip and src not in front and start + chunk.index(src) >= total * wl.after:
+                        why = self.wordless_reason(prepared[src][1], prepared[src][2])
+                        if why:
+                            self._wordless[src] = why
+                            del prepared[src]
             self._run_chunk(chunk, prepared, glossary, renderers, rerender, force, front, done, total)
             done += len(chunk)
 
@@ -797,7 +870,7 @@ class Pipeline:
                 if rv:
                     self._review_chunk(rv, renderers)
                 if lt:
-                    self._letter_chunk(lt, renderers, name)
+                    self._defer_letters(lt)
             else:
                 self._review_chunk(pages, renderers)
 
@@ -873,11 +946,163 @@ class Pipeline:
             if n:
                 self.render(src, page, renderers, force=False)     # 지운 그림은 그대로 두고 글만 다시 그린다
             page.save(self.json_path(src))
-        self._letter_chunk([(src, page) for src, page, _ in todo], renderers, name)
+        self._book.update({src: page for src, page, _ in todo})
+        self._defer_letters([(src, page) for src, page, _ in todo])
+
+    # ---- 책 끝: 대사 다듬기 → 손글씨 -------------------------------------
+    def _defer_letters(self, pages: list[tuple[Path, Page]]) -> None:
+        """손글씨는 책 끝에서 한꺼번에 그린다(_finish_book)."""
+        from . import lettering as LT
+
+        for src, page in pages:
+            rs = LT.items(page)
+            if rs and (page.lettering or {}).get("sig") != LT.signature(rs):
+                self._letters.append((src, page))
+
+    def _finish_book(self, images: list[Path], glossary: dict, renderers: list[str]) -> None:
+        """검수를 마친 뒤 한 권 단위로 하는 일. 대사를 먼저 다듬어야 손글씨를 다듬은 글로 한 번만 그린다."""
+        if not self.cfg.review.enabled:
+            return
+        self._polish_book(images, glossary, renderers)
+        if self._letters:
+            name = self.cfg.render.default if self.cfg.render.default in renderers else renderers[0]
+            self._letter_book(self._letters, renderers, name)
+            self._letters = []
+
+    def _polish_book(self, images: list[Path], glossary: dict, renderers: list[str]) -> None:
+        """한 권 대사를 이어 읽고 말투·호칭·이름을 맞춘다(dialogue.py). 고친 장만 다시 그린다."""
+        from . import dialogue
+        from .review import Budget, available, budget_ok, usage_line
+
+        rc = self.cfg.review
+        if not (rc.polish and rc.apply_fixes and rc.backend == "claude" and available(self.cfg)):
+            return
+        if self._resume is None and not self._book:
+            return
+        if self._resume is not None and not any(v & {"review", "dialogue"} for v in self._resume.values()):
+            return                                    # 손글씨만 남았던 작업: 대사는 이미 다듬었다
+        book: list[tuple[Path, Page]] = []
+        for src in images:
+            page = self._book.get(src)
+            if page is None and src not in self._wordless and self.json_path(src).exists():
+                page = Page.load(self.json_path(src))
+            if page is not None and page.review is not None:     # 검수하지 않은 앞장은 뺀다
+                book.append((src, page))
+        text = dialogue.script([(s.stem, p) for s, p in book])
+        if len(book) < 2 or not text:
+            return
+        if any("review" in v for v in self._pending.values()):   # 다 검수한 뒤에 해야 한 번으로 끝난다
+            self._mark(book[0][0], "dialogue")
+            console.print("[yellow]! 대사 다듬기: 검수가 남은 장이 있어 이어서 할 때 합니다[/yellow]")
+            return
+        ok, why = budget_ok(self.cfg, dialogue.estimate_usd(text))
+        if not ok:
+            console.print(f"[yellow]! 대사 다듬기: {escape(why)} — 건너뜁니다[/yellow]")
+            self._mark(book[0][0], "dialogue")
+            return
+        emit("stage", name="대사 다듬기")
+        console.print(f"[magenta]대사 다듬기: 한 권 {len(book)}장을 이어 읽습니다[/magenta]")
+        res = dialogue.polish(self.cfg, [(s.stem, p) for s, p in book], glossary)
+        if res.usage:
+            console.print("  " + escape(usage_line(res.usage, dialogue.STAGE)), style="dim")
+        if res.error:
+            if Budget.hit:
+                self._mark(book[0][0], "dialogue")
+            console.print(f"  [yellow]! 대사 다듬기 실패(번역은 그대로 둡니다): {escape(res.error)}[/yellow]")
+            return
+        if res.skipped:
+            console.print(f"  [yellow]! 대사 다듬기를 하지 않았습니다: {escape(res.skipped)}[/yellow]")
+            return
+        for c in res.characters:
+            console.print(f"  · {c.get('name')}: {c.get('speech')}", markup=False, style="dim")
+        for src, page in book:
+            got = res.changes.get(src.stem)
+            if not got:
+                continue
+            for f in got:
+                console.print(f"  ✎ {src.stem} id={f['id']} {f['before']} → {f['after']}  ({f['why']})",
+                              markup=False, style="dim")
+            self.render(src, page, renderers, force=False)       # 지운 그림은 그대로 두고 글만 다시 그린다
+            page.save(self.json_path(src))
+        console.print(f"  대사 {sum(map(len, res.changes.values()))}곳을 고쳤습니다")
+
+    def _release_gpu(self) -> None:
+        """로컬 모델이 GPU 에 다 올라가도록 우리 쪽 모델을 내린다. 다음에 필요하면 다시 올린다."""
+        import gc
+
+        self._detector = self._ocr = self._layout = None
+        if self._eraser is not None:
+            self._eraser._lama = None
+        gc.collect()
+        try:
+            import torch
+
+            torch.cuda.empty_cache()
+        except Exception:  # noqa: BLE001
+            pass
+
+    def _letter_book(self, pages: list[tuple[Path, Page]], renderers: list[str], name: str) -> None:
+        """손글씨를 로컬 모델이 먼저 그리고, 실패했거나 큰 글씨가 있는 장은 Claude 가 그린다(review.letter_backend)."""
+        from . import lettering as LT
+        from . import letter_local as LL
+
+        rc = self.cfg.review
+        claude = list(pages)
+        if rc.letter_backend == "local" and rc.backend == "claude":
+            why = LL.ready(self.cfg)
+            if why:
+                console.print(f"[yellow]! 로컬 손글씨를 쓸 수 없어 Claude 로 그립니다: {escape(why)}[/yellow]")
+            else:
+                big = [(s, p) for s, p in pages if LL.needs_claude(self.cfg, LT.items(p), p.width, p.height)]
+                names = {s for s, _ in big}
+                claude = big + self._letter_local([x for x in pages if x[0] not in names], renderers, name)
+        n = max(1, self.cfg.perf.batch_pages)
+        for i in range(0, len(claude), n):            # 원본·지운 그림을 장마다 들고 있으므로 조금씩 나눠 한다
+            self._letter_chunk(claude[i:i + n], renderers, name)
+
+    def _letter_local(self, pages: list[tuple[Path, Page]], renderers: list[str], name: str) -> list[tuple[Path, Page]]:
+        """로컬 모델로 그린다. ① 모두 배치(Ollama) ② 모두 지우고 그리기(LaMa) 순서로 돌아 GPU 를 주고받지 않는다.
+        실패한 장을 돌려준다."""
+        from . import lettering as LT
+        from . import letter_local as LL
+
+        jobs = []
+        for src, page in pages:
+            rs = LT.items(page)
+            if rs and self.render_path(src, name).exists():
+                jobs.append((src, page, rs))
+            else:
+                self._unmark(src, "letter")
+        if not jobs:
+            return []
+        self._release_gpu()
+        emit("stage", name="로컬 식자")
+        console.print(f"[magenta]손글씨 식자(로컬) {len(jobs)}장 ({sum(len(j[2]) for j in jobs)}곳)[/magenta]")
+        done, failed = [], []
+        try:
+            for src, page, rs in jobs:
+                svg, usages, err = LL.design(self.cfg, src, Image.open(src).convert("RGB"), rs,
+                                             log=lambda s, n=src.name: console.print(f"  {n} {s}", markup=False))
+                if svg is None:
+                    console.print(f"  [yellow]! {escape(src.name)} 로컬 식자 실패 → Claude 가 그립니다: {escape(err)}[/yellow]")
+                    failed.append((src, page))
+                    continue
+                page.lettering = {"svg": svg, "sig": LT.signature(rs), "usage": usages, "by": "local"}
+                page.save(self.json_path(src))
+                done.append((src, page))
+        finally:
+            LL.unload(self.cfg)
+        for src, page in done:
+            self.render(src, page, renderers, force=False)
+            page.save(self.json_path(src))
+            self._unmark(src, "letter")
+        return failed
 
     def _letter_chunk(self, pages: list[tuple[Path, Page]], renderers: list[str], name: str) -> None:
         """검수에서 손글씨로 그리기로 한 영역을 Claude 가 SVG 로 그린다(lettering.py). 지우기(LaMa)는 한 장씩,
         Claude 호출은 여러 장을 동시에 한다. SVG 는 page.lettering 에 남아 다시 그릴 때 그대로 쓴다."""
+        for src, _ in pages:
+            self._unmark(src, "letter")               # 한도 때문에 못 한 것만 아래에서 다시 적는다
         from concurrent.futures import ThreadPoolExecutor
 
         from . import lettering as LT
@@ -945,14 +1170,13 @@ class Pipeline:
                         console.print(f"  [yellow]! {w}[/yellow]")
             else:
                 emit("stage", name="앞장")
-            # 폴더 입력은 내보내기가 렌더 폴더만 훑으므로(export._pairs) 원본을 거기
-            # 복사해 두어야 결과에서 빠지지 않는다.
-            for name in renderers:
-                dest = self.render_path(src, name)
-                dest.parent.mkdir(parents=True, exist_ok=True)
-                if src in self._covered and dest.exists():
-                    continue                    # Claude 가 다시 그린 표지는 원본으로 덮지 않는다
-                shutil.copy2(src, dest)
+            self._keep_original(src, renderers)
+            return None
+        if src in self._wordless:
+            # JSON 을 남기지 않으므로 다시 돌리면 다시 판정한다(탐지·OCR 몇 초). --force 를 줘도 같다
+            emit("stage", name="대사 없음")
+            console.print(f"  대사 없는 뒷장 — 번역·검수하지 않고 원본을 둠 ({self._wordless[src]})", style="dim")
+            self._keep_original(src, renderers)
             return None
         if rerender:
             if not jpath.exists():

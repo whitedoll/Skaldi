@@ -404,6 +404,42 @@ def _merge(svg: str | None, extra: str, w: int, h: int) -> str:
     return svg[:i] + extra + svg[i:] if i >= 0 else svg
 
 
+_TWO_IMAGES = "첫 이미지는 원본, 둘째는 아래 영역들의 원문을 지운 페이지다(둘 다 {scale:.2f} 배)"
+
+
+def listing(rs: list[Region]) -> list[dict[str, Any]]:
+    """모델에 보낼 영역 목록(번호·자리·원문·번역·글자 모양·색)."""
+    hx = lambda v: "#%02x%02x%02x" % tuple(v) if v else None   # noqa: E731
+    return [{"id": r.id, "box": r.box, "ja": r.text_ja, "ko": r.text_ko,
+             "style": "hand" if r.style == "hand" else ("bold" if r.weight == "bold" else "plain"),
+             "fill": hx(r.color_fix), "outline": hx(r.outline_fix)} for r in rs]
+
+
+def request(cfg: Config, original: Image.Image, erased: Image.Image | None, rs: list[Region], files: list[str],
+            rules: str = "") -> list[dict[str, Any]]:
+    """식자 요청 내용(그림·글 블록). rules 를 주면 SVG 규칙 대신 그 답 형식을 쓰고, 지운 페이지와 참고 예시는 뺀다
+    (letter_local.py: 자리만 정하는 데는 필요 없고, 로컬에서는 그림 읽는 시간이 절반을 넘는다)."""
+    from .review import _image_block
+
+    rc = cfg.review
+    w, h = original.size
+    ref = cfg.abs(Path(rc.letter_reference)) if rc.letter_reference else None
+    ref = ref if ref is not None and ref.exists() and not rules else None
+    template = _PROMPT
+    if rules:
+        template = _PROMPT.split("SVG 규칙:")[0].replace(_TWO_IMAGES, "첫 이미지는 원본이다({scale:.2f} 배)")
+    text = template.format(target=cfg.translate.target_lang, scale=min(1.0, rc.image_long_side / max(w, h)),
+                           items=json.dumps(listing(rs), ensure_ascii=False), w=w, h=h, fonts=_font_list(files),
+                           ref_note=", 마지막은 참고 식자 예시(다른 작품의 한국어판 — 이런 생동감 있는 손글씨 식자 느낌을 낸다)" if ref else "")
+    content = [_image_block(im, rc.image_long_side) for im in ((original,) if rules else (original, erased))]
+    for r in rs:
+        content += [{"type": "text", "text": f"영역 #{r.id} 원본 조각"}, _image_block(_crop(original, r.box), 768)]
+    if ref:
+        content += [{"type": "text", "text": "참고 식자 예시"}, _image_block(ref, 1280)]
+    content.append({"type": "text", "text": text + rules})
+    return content
+
+
 def design(cfg: Config, src: Path, original: Image.Image, erased: Image.Image, rs: list[Region],
            log=print) -> tuple[str | None, list[dict[str, Any]], str]:
     """SVG 를 만든다. 인쇄체 긴 글은 직접, 나머지는 Claude 에게. (SVG 또는 None, 회차별 토큰, 오류).
@@ -419,23 +455,8 @@ def design(cfg: Config, src: Path, original: Image.Image, erased: Image.Image, r
     extra = plain_svg(cfg, plain, w, h) if plain else ""
     if not rs:
         return _merge(None, extra, w, h), [], ""
-    scale = min(1.0, rc.image_long_side / max(w, h))
-    hx = lambda v: "#%02x%02x%02x" % tuple(v) if v else None   # noqa: E731
-    listing = [{"id": r.id, "box": r.box, "ja": r.text_ja, "ko": r.text_ko,
-                "style": "hand" if r.style == "hand" else ("bold" if r.weight == "bold" else "plain"),
-                "fill": hx(r.color_fix), "outline": hx(r.outline_fix)} for r in rs]
     files = _font_files(cfg)
-    ref = cfg.abs(Path(rc.letter_reference)) if rc.letter_reference else None
-    ref = ref if ref is not None and ref.exists() else None
-    text = _PROMPT.format(target=cfg.translate.target_lang, scale=scale, items=json.dumps(listing, ensure_ascii=False),
-                          w=w, h=h, fonts=_font_list(files),
-                          ref_note=", 마지막은 참고 식자 예시(다른 작품의 한국어판 — 이런 생동감 있는 손글씨 식자 느낌을 낸다)" if ref else "")
-    content = [_image_block(original, rc.image_long_side), _image_block(erased, rc.image_long_side)]
-    for r in rs:
-        content += [{"type": "text", "text": f"영역 #{r.id} 원본 조각"}, _image_block(_crop(original, r.box), 768)]
-    if ref:
-        content += [{"type": "text", "text": "참고 식자 예시"}, _image_block(ref, 1280)]
-    content.append({"type": "text", "text": text})
+    content = request(cfg, original, erased, rs, files)
     data, usage, err = call_claude(cfg, content, _SCHEMA, model=rc.model, effort=rc.effort,
                                    timeout=rc.timeout, page=src.name, stage=STAGE)
     usages = [usage] if usage else []

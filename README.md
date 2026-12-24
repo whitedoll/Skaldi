@@ -105,6 +105,8 @@ uv run python -m skaldi a.zip b.zip      # 여러 개를 한 번에 (모델은 �
 | `--review` | 그린 뒤 Claude CLI(`claude -p`)로 장마다 번역·깔끔함·글자 색을 검수하고, 고친 번역·색으로 다시 그린다. 장마다·작업 끝에 Claude 토큰과 금액, 구독 사용량 변화를 찍는다 (`--review-model opus` 로 모델 지정) |
 | `--claude-resume` | Claude 사용 한도 때문에 못 한 검수·손글씨·표지만 이어서 한다(작업 폴더의 `claude_pending.json`, GUI '남은 Claude 작업 이어서 하기') |
 | `--letter-rounds N` | 손글씨 식자를 그린 뒤 고치는 횟수(기본 1, 2 면 사용량 약 2배) |
+| `--letter-local` / `--no-letter-local` | 손글씨를 로컬 모델(qwen3.8 27B Q2)이 먼저 그리고, 실패하거나 큰 글씨가 있는 장만 Claude 가 그린다(기본 켜짐) |
+| `--polish` / `--no-polish` | 검수가 끝난 뒤 한 권 대사를 Claude 가 이어 읽고 말투·호칭·이름을 맞춘다(기본 켜짐, 한 권에 약 $0.2) |
 | `--claude-max-usage P` | Claude 5시간·주간 사용률이 P% 를 넘을 것 같으면 시작하지 않거나 그 자리에서 멈춘다(기본 90, 0 이면 끔) |
 | `--cover` | 표지(첫 장)의 일본어 제목 로고를 지우고 Claude CLI 가 SVG 로 그린 한글 로고를 얹는다(아래 'Claude 표지') |
 | `--vertical-text` / `--no-vertical-text` | 번역문 세로쓰기를 허용할지. 기본 `config.yaml` 은 허용하지 않아 모두 가로로 쓴다 |

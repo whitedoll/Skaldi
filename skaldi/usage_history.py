@@ -27,10 +27,13 @@ MIN_PAGES = 10              # 이보다 적게 쌓이면 고정 상수로 어림
 # 예전 고정 상수(sonnet 기준)와 모델 배율. 실측이 쌓이면 쓰이지 않는다
 BASE_REVIEW = 0.065
 BASE_LETTER = 0.035          # 손글씨 1회당
+BASE_POLISH = 0.003                 # 한 권 대사 다듬기를 장수로 나눈 값(67장에 $0.187)
+LOCAL_SHARE = 0.15                  # 로컬 손글씨에서 Claude 로 가는 몫 어림(큰 글씨 11% + 실패)
 BASE_COVER = 0.07            # 표지 1회당
 MODEL_FACTOR = {"sonnet": 1.0, "opus": 2.0, "haiku": 0.35}
 
 STAGE_REVIEW, STAGE_LETTER, STAGE_COVER, STAGE_FRONT = "Claude 검수", "Claude 식자", "Claude 표지", "Claude 앞장"
+STAGE_POLISH = "Claude 대사 다듬기"
 
 
 def _factor(model: str) -> float:
@@ -74,6 +77,7 @@ def record(cfg, rows, limits: list[dict[str, Any]], job: str = "", path: Path = 
         "cover_rounds": max(1, cfg.cover.rounds),
         "review_usd": review_usd, "review_pages": review_pages,
         "letter_usd": letter_usd, "letter_pages": letter_pages,
+        "letter_backend": cfg.review.letter_backend, "polish_usd": stage(STAGE_POLISH)[0],
         "cover_usd": cover_usd, "covers": covers, "front_usd": front_usd,
         "total_usd": round(sum(r.cost_usd or 0 for r in rows), 4),
     }
@@ -112,8 +116,18 @@ def per_page(cfg, hist: list[dict[str, Any]] | None = None) -> tuple[float, floa
     else:
         review, why = BASE_REVIEW * f, "기본값"
 
+    if rc.polish:                                    # 한 권 대사 다듬기도 장수에 비례한다
+        review += BASE_POLISH * f
+
     letter = 0.0
-    if rc.extras:
+    if rc.extras and rc.letter_backend == "local":
+        # 로컬이 그리면 큰 글씨가 있거나 실패한 장만 Claude 몫이다
+        lt = _recent(hist, lambda h: h.get("model") == model and h.get("extras") and h.get("letter_backend") == "local"
+                     and h.get("review_pages", 0) > 0)
+        lt_pages = sum(h["review_pages"] for h in lt)
+        letter = sum(h["letter_usd"] for h in lt) / lt_pages if lt_pages >= MIN_PAGES else BASE_LETTER * LOCAL_SHARE * rounds * f
+    elif rc.extras:
+        hist = [h for h in hist if h.get("letter_backend") != "local"]
         lt = _recent(hist, lambda h: h.get("model") == model and h.get("extras") and h.get("review_pages", 0) > 0
                      and h.get("letter_rounds", 1) == rounds)
         lt_pages = sum(h["review_pages"] for h in lt)
