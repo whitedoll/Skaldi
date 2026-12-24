@@ -19,6 +19,7 @@ from __future__ import annotations
 import base64
 import io
 import json
+import os
 import re
 import shutil
 import subprocess
@@ -437,15 +438,21 @@ def call_claude(cfg: Config, content: list[dict[str, Any]], schema: dict[str, An
     msg = {"type": "user", "message": {"role": "user", "content": content}}
     cmd = [shutil.which(cfg.review.command) or cfg.review.command, "-p", "--input-format", "stream-json",
            "--output-format", "stream-json", "--verbose", "--tools", "", "--no-session-persistence",
+           # claude.ai 커넥터(Gmail·캘린더 등)를 막는다. 요청보다 먼저 연결되면 도구 설명 수만 토큰이 붙고 턴이 하나
+           # 더 돌았다(같은 호출이 $0.015 → $0.139)
+           "--strict-mcp-config",
            "--json-schema", json.dumps(schema)]
     if model:
         cmd += ["--model", model]
     if effort:
         cmd += ["--effort", effort]
+    # 구독 계정의 기본은 1시간 캐시라 쓰기 단가가 입력의 2배다. 이미지가 장마다 달라 다시 읽을 일이 없으므로
+    # 5분 캐시(1.25배)로 쓴다(장당 약 27% 절감. 캐시를 끄는 것과는 거의 같다)
+    env = {**os.environ, "FORCE_PROMPT_CACHING_5M": "1"}
     t0 = time.time()
     try:
         p = subprocess.run(cmd, input=json.dumps(msg, ensure_ascii=False) + "\n", capture_output=True,
-                           text=True, encoding="utf-8", errors="replace", timeout=timeout)
+                           text=True, encoding="utf-8", errors="replace", timeout=timeout, env=env)
     except subprocess.TimeoutExpired:
         return None, {}, f"{timeout}초 안에 끝나지 않음"
     except OSError as e:
