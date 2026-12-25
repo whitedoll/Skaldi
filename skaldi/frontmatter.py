@@ -13,18 +13,22 @@
                       견준다. 풀컬러 작품은 본문 채도도 높아 이 신호가 저절로 무효가 된다.
   크기·종횡비         본문과 판형이 다른 장 (홍보 배너, 따로 받은 표지)
 
+frontmatter.judge 가 local(기본)이면 로컬 비전 모델이 먼저 보고(find_with_local), 이 규칙은 그것이 실패했을 때 쓴다.
+
 압축 안 첫 이미지는 사실상 언제나 표지라 신호를 보지 않고 앞장으로 친다.
 """
 from __future__ import annotations
 
 import statistics
+import time
 from collections import Counter
 from pathlib import Path
 
 import numpy as np
-from PIL import Image
+from PIL import Image, ImageDraw, ImageFont
 
 from .config import FrontMatterCfg
+from .llm import TOKENS, OllamaClient
 
 # 본문 기준값을 잴 위치 (전체 장수 대비). 앞뒤 표지를 피해 가운데에서 고른다.
 BASE_POINTS = (0.35, 0.45, 0.55, 0.65, 0.75)
@@ -142,19 +146,82 @@ pages 에는 장마다 page(번호), kind(cover|title|illustration|toc|character
 story_start 에는 본문이 시작하는 장의 번호를 넣는다(보낸 장이 모두 앞장이면 {last}+1)."""
 
 
+_KINDS = {"cover": "표지", "title": "속표지·제목", "illustration": "권두 일러스트", "blank": "빈 장", "toc": "목차",
+          "characters": "인물 소개", "notice": "주의 문구·판권", "ad": "광고", "story": "본문"}
+
+_LOCAL_PROMPT = """일본 만화책 맨 앞 {n}장이다. 그림마다 맨 위 흰 띠에 p번호가 적혀 있다. 장마다 종류를 하나 고른다.
+cover = 표지(큰 제목 로고, 작가명). title = 속표지·제목만 있는 장. illustration = 칸 나눔도 글자도 없는 한 장짜리 그림.
+blank = 빈 장. toc = 목차. characters = 등장인물 소개. notice = 주의 문구·판권·인사말. ad = 광고.
+story = 만화 본문. 칸이 나뉘어 있거나 말풍선에 대사가 있으면 본문이다(제목이 함께 들어 있어도, 컬러여도 본문이다).
+풍경에 장소·시각 같은 글이 적힌 첫 장면도 본문이다. 애매하면 story 로 고른다."""
+
+
+def _stamped(path: Path, side: int, tag: str) -> Image.Image:
+    """줄인 그림 위에 흰 띠를 덧대고 장 번호를 적는다. 로컬 모델에는 그림 사이에 글을 끼워 보낼 수 없다."""
+    with Image.open(path) as src:
+        im = src.convert("RGB")
+    im.thumbnail((side, side))
+    out = Image.new("RGB", (im.width, im.height + 40), "white")
+    out.paste(im, (0, 40))
+    ImageDraw.Draw(out).text((8, 2), tag, fill="black", font=ImageFont.load_default(32))
+    return out
+
+
+def find_with_local(images: list[Path], detect, cfg, log=print) -> dict[Path, str] | None:
+    """로컬 비전 모델(llm.vision_model)로 앞장과 본문 시작을 가린다. 앞 judge_pages 장을 한 번에 보여 주고 장마다 종류를
+    받아, 처음 나온 본문 앞까지를 앞장으로 친다. 실패하면 None 을 돌려 규칙 판정으로 넘어간다.
+
+    본문을 앞장으로 잘못 보면 번역이 통째로 빠지므로, 일러스트라 한 장에 말풍선 글자가 있으면(장소 이름이 적힌 첫 장면 등)
+    본문으로 본다. 첫 장이 표지라는 답은 그대로 믿는다 — 네모 칸에 쓴 제목은 탐지기가 말풍선 글자로 잡는다."""
+    fc = cfg.frontmatter
+    pages = images[:max(1, fc.judge_pages)]
+    keys = [f"p{i}" for i in range(1, len(pages) + 1)]
+    schema = {"type": "object", "properties": {k: {"type": "string", "enum": list(_KINDS)} for k in keys},
+              "required": keys}
+    t0 = time.time()
+    try:
+        ims = [_stamped(p, fc.judge_image_side, k) for p, k in zip(pages, keys)]
+        with TOKENS.scope(page=pages[0].name, stage="앞장"):
+            data = OllamaClient(cfg.llm).chat_json(cfg.llm.vision_model, _LOCAL_PROMPT.format(n=len(pages)), images=ims,
+                                                   schema=schema, num_ctx=8192, num_predict=300)
+    except Exception as e:  # noqa: BLE001 - 모델이 없거나 Ollama 가 꺼졌거나 못 읽는 그림
+        log(f"로컬 앞장 판정 실패, 규칙으로 판정한다: {e}")
+        return None
+    kinds = [data.get(k) for k in keys]
+    if any(k not in _KINDS for k in kinds):
+        log("로컬 앞장 판정의 답이 맞지 않아 규칙으로 판정한다")
+        return None
+    front: dict[Path, str] = {}
+    for path, kind in zip(pages, kinds):
+        if kind == "story":
+            break
+        limit = {"cover": 2, "title": 2, "illustration": 0, "blank": 0}.get(kind)
+        if limit is not None and not (kind == "cover" and path == pages[0]):
+            with Image.open(path) as im:
+                labels, _ = detect(im.convert("RGB"))
+            n = sum(1 for lb in labels if lb == "text_bubble")
+            if n > limit:
+                log(f"{path.name}: 로컬 모델은 {_KINDS[kind]} 라 했지만 말풍선 글자가 {n}개라 본문으로 본다")
+                break
+        front[path] = f"로컬 모델 — {_KINDS[kind]}"
+    start = pages[len(front)].name if len(front) < len(pages) else f"{len(pages)}장 뒤"
+    log(f"앞장 판정(로컬 모델, {time.time() - t0:.1f}초): 본문은 {start} 부터")
+    return front
+
+
 def find_with_claude(images: list[Path], cfg, log=print) -> dict[Path, str] | None:
-    """Claude CLI 로 앞장과 본문 시작을 가린다. 앞 cfg.frontmatter.claude_pages 장을 작게 줄여 한 번에 보낸다.
+    """검수 모델(Claude CLI 등)로 앞장과 본문 시작을 가린다. 앞 cfg.frontmatter.judge_pages 장을 작게 줄여 한 번에 보낸다.
 
     규칙 판정(find)은 앞 4장까지만, 말풍선 글자 수·제목 로고 크기·채도로 보아서 컬러 일러스트가 여러 장이거나
     목차·인물 소개처럼 글자가 많은 앞장을 놓친다. 실패하면 None 을 돌려 규칙 판정으로 넘어간다."""
     from .review import _image_block, call_model, label, usage_line
 
     fc = cfg.frontmatter
-    pages = images[:max(1, fc.claude_pages)]
+    pages = images[:max(1, fc.judge_pages)]
     content: list[dict] = []
     for i, p in enumerate(pages, 1):
         content.append({"type": "text", "text": f"p{i}"})
-        content.append(_image_block(p, fc.claude_image_side))
+        content.append(_image_block(p, fc.judge_image_side))
     content.append({"type": "text", "text": _CLAUDE_PROMPT.format(n=len(pages), last=len(pages))})
     data, usage, err = call_model(cfg, content, _CLAUDE_SCHEMA, model=cfg.review.model, effort=cfg.review.effort,
                                    timeout=cfg.review.timeout, page=pages[0].name, stage="Claude 앞장")

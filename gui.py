@@ -7,7 +7,9 @@
 탭 1 실행: 폴더·zip 을 여러 개 골라 파이프라인으로 처리
            (skaldi CLI 를 자식 프로세스로 한 번만 띄우고, 로그와 진행 막대를 실시간 표시)
            '예약'은 같은 설정을 정한 시각(밤 등)에 순서대로 돌린다. Claude 한도에 걸리면 풀릴 때까지 기다렸다 이어서 한다
-탭 2 검수: 페이지별 원본/결과 보기, 번역문·분류·그리기 여부를 표에서 고친 뒤 저장하고 다시 그리기
+탭 2 내보내기: 렌더 결과만 zip·폴더로 뽑기
+탭 3 검수: 페이지별 원본/결과 보기, 번역문·분류·그리기 여부를 표에서 고친 뒤 저장하고 다시 그리기
+탭 4 설정: config.yaml 을 고쳐 저장하기
 """
 from __future__ import annotations
 
@@ -26,10 +28,11 @@ from pathlib import Path
 import gradio as gr
 from PIL import Image
 
-from skaldi.config import ROOT, load_config
+from skaldi.config import ROOT, check_text, load_config
 from skaldi.export import export_result, list_works, renderers_in
 from skaldi.page import Page
 from skaldi.pipeline import MANUAL_NOTE, Pipeline
+from skaldi.providers import CLAUDE_MODELS, list_models
 from skaldi import schedule, window
 from skaldi.runner import SPEC_KEYS, estimate_spec, kill_all, run_job
 
@@ -49,13 +52,6 @@ UPLOADS = CFG.abs(Path("input"))
 IMAGE_SUFFIXES = {".webp", ".jpg", ".jpeg", ".png", ".bmp"}
 
 
-def list_configs() -> list[str]:
-    """프로젝트 루트의 config*.yaml 목록. 기본 config.yaml 을 맨 앞에 둔다."""
-    names = sorted(q.name for q in ROOT.glob("config*.yaml"))
-    if "config.yaml" in names:
-        names.remove("config.yaml")
-        names.insert(0, "config.yaml")
-    return names or ["config.yaml"]
 ARCHIVE_SUFFIXES = {".zip", ".cbz"}
 
 
@@ -351,9 +347,8 @@ def idle_html(msg: str = "실행을 누르면 여기에 진행 상황이 표시�
 
 
 # ---------------------------------------------------------------- 실행 탭
-REVIEW_MODELS = ["sonnet", "opus", "haiku"]
-SEND_CHOICES = [("자동 (Claude 는 페이지 그림, 다른 CLI 는 글자만)", "auto"),
-                ("글자만 (의심되는 곳만 글자 조각)", "text"), ("페이지 그림도", "page")]
+SEND_CHOICES = [("글자만 (의심되는 곳만 글자 조각)", "text"), ("페이지 그림도", "page"),
+                ("자동 (Claude 는 페이지 그림, 다른 CLI 는 글자만)", "auto")]
 
 
 def config_toggles(config_name: str) -> tuple[bool, bool, bool, str, bool, bool, bool, int, bool, bool, str]:
@@ -362,11 +357,69 @@ def config_toggles(config_name: str) -> tuple[bool, bool, bool, str, bool, bool,
     try:
         c = load_config(ROOT / (config_name or "config.yaml"))
     except Exception:  # noqa: BLE001  (깨진 설정 파일이라도 화면은 뜨게)
-        return False, False, False, "sonnet", False, False, False, 1, True, True, "auto"
+        return False, False, False, "sonnet", False, False, False, 1, True, True, "text"
     return (c.render.free_vertical == "horizontal", c.render.match_font, c.review.enabled,
             c.review.model or "sonnet", c.render.vertical_text, c.cover.enabled, c.review.extras,
             max(1, c.review.letter_rounds), c.review.letter_backend == "local", c.review.polish,
             c.review.send)
+
+
+def model_choices():
+    """'검수 모델' 목록을 Codex·Antigravity 까지 채운다(CLI 에 물어 약 5초). 화면이 뜬 뒤 따로 부른다."""
+    return gr.update(choices=list_models(CFG))
+
+
+def letter_model_name() -> str:
+    """손글씨를 그리는 로컬 모델 이름(화면 표시용, 배포처 앞부분은 뗀다)."""
+    return CFG.review.letter_local_model.rsplit("/", 1)[-1]
+
+
+def letter_info() -> str:
+    return (f"내 GPU 의 {letter_model_name()} 이(가) 그린다(쪽당 약 8초, Claude 사용량 없음). 실패하거나 "
+            "큰 글씨가 있는 장만 Claude 가 그린다. 끄면 모두 Claude 가 그린다")
+
+
+# ---------------------------------------------------------------- 설정 탭
+CONFIG_PATH = ROOT / "config.yaml"
+CONFIG_BACKUP = ROOT / "logs" / "config.yaml.bak"
+
+
+def read_config():
+    """(편집창, 불러온 원문, 안내)"""
+    text = CONFIG_PATH.read_text(encoding="utf-8")
+    return text, text, "파일에서 읽었습니다"
+
+
+def save_config(text: str, loaded: str):
+    """편집한 글을 검사해 config.yaml 에 저장하고, 실행 탭의 체크박스를 새 값으로 맞춘다.
+    돌려주는 값: 불러온 원문, 안내, 저장 폴더, 손글씨 체크박스 설명, 이어서 config_toggles 의 값들."""
+    global CFG, DEFAULT_OUT, OUT
+    keep = [gr.skip()] * (2 + len(config_toggles("config.yaml")))
+    error, unknown = check_text(text)
+    if error:
+        return gr.skip(), f"저장하지 않았습니다. {error}", *keep
+    raw = CONFIG_PATH.read_bytes()
+    now = raw.decode("utf-8").replace("\r\n", "\n")
+    if now != loaded:
+        return (gr.skip(), "저장하지 않았습니다. 그사이 다른 곳에서 config.yaml 이 바뀌었습니다. 고친 내용을 복사해 두고 "
+                "'파일에서 다시 읽기'를 누른 뒤 다시 고치세요.", *keep)
+    text = text.replace("\r\n", "\n").rstrip("\n") + "\n"
+    CONFIG_BACKUP.parent.mkdir(parents=True, exist_ok=True)
+    CONFIG_BACKUP.write_bytes(raw)
+    tmp = CONFIG_PATH.with_name("config.yaml.tmp")
+    tmp.write_bytes((text.replace("\n", "\r\n") if b"\r\n" in raw else text).encode("utf-8"))
+    tmp.replace(CONFIG_PATH)
+
+    CFG = load_config()
+    old, DEFAULT_OUT = DEFAULT_OUT, CFG.abs(CFG.paths.output)
+    moved = old != DEFAULT_OUT and OUT == old
+    if moved:
+        OUT = DEFAULT_OUT
+    note = "저장했습니다. 다음 실행부터 적용됩니다(지금 도는 작업은 그대로). 실행 탭의 체크박스도 이 파일의 값으로 맞췄습니다."
+    if unknown:
+        note += "\n주의: 모르는 항목이라 무시됩니다(오타인지 확인하세요): " + ", ".join(unknown)
+    return (text, note, str(DEFAULT_OUT) if moved else gr.skip(), gr.update(info=letter_info()),
+            *config_toggles("config.yaml"))
 
 
 def run_pipeline(*values):
@@ -582,8 +635,7 @@ def build() -> gr.Blocks:
                 up = gr.File(label="zip/cbz 여러 개 또는 이미지 여러 장", file_count="multiple",
                              file_types=[".zip", ".cbz", ".webp", ".jpg", ".jpeg", ".png"])
             with gr.Row():
-                cfg_dd = gr.Dropdown(list_configs(), value="config.yaml", label="설정 파일",
-                                     info="작품별 식자 설정(글꼴·크기·줄간격)")
+                cfg_name = gr.State("config.yaml")      # 설정 파일은 하나만 쓴다. 고치는 곳은 '설정' 탭
                 renderer = gr.Dropdown(["pillow", "both", "pillow,anytext"], value="pillow", label="렌더러")
                 force = gr.Checkbox(label="JSON이 있어도 다시 분석 (--force)")
                 rerender = gr.Checkbox(label="JSON만으로 다시 그리기 (--rerender)",
@@ -595,7 +647,8 @@ def build() -> gr.Blocks:
                 zip_cb = gr.Checkbox(label="결과를 zip 으로", value=True,
                                      info="zip/cbz 입력은 원래부터 zip 으로 나온다. 폴더 입력도 zip 으로 만든다")
                 front_cb = gr.Checkbox(label="표지·속표지 건너뛰기", value=True,
-                                       info="앞장은 번역하지 않고 원본을 그대로 둔다. 끄면 앞장도 번역한다")
+                                       info="로컬 모델이 앞 8장을 보고 만화가 시작하는 장을 찾는다. 그 앞은 원본을 그대로 둔다. "
+                                            "끄면 앞장도 번역한다")
                 wordless_cb = gr.Checkbox(label="대사 없는 뒷장 건너뛰기", value=True,
                                           info="책 절반 이후(wordless.after)에서 그림만·효과음만 있는 장은 "
                                                "번역·Claude 검수 없이 원본을 둔다. 끄면 그런 장도 평소처럼 처리한다")
@@ -603,7 +656,7 @@ def build() -> gr.Blocks:
             with gr.Row():
                 horiz_cb = gr.Checkbox(label="말풍선 밖 세로 글 가로쓰기", value=_fh,
                                        info="긴 세로 나레이션·대사를 원문 자리 근처에 가로로 쓰고 흰 외곽선 띠까지 지운다. "
-                                            "끄면 원문처럼 세로로 쓴다. 설정 파일을 고르면 그 파일의 값으로 바뀐다")
+                                            "끄면 원문처럼 세로로 쓴다")
                 font_cb = gr.Checkbox(label="원문 글꼴 따라가기", value=_mf,
                                       info="원문이 손글씨·명조·굵은 글씨면 맞는 글꼴로 그린다. "
                                            "끄면 모두 기본 고딕 한 가지(보통 굵기)로 통일한다")
@@ -612,32 +665,33 @@ def build() -> gr.Blocks:
                                            "말풍선 밖 세로 글은 가로쓰기를 켠 것처럼 흰 외곽선 띠까지 지운다")
             with gr.Row():
                 review_cb = gr.Checkbox(label="Claude 검수 (번역·깔끔함)", value=_rv,
-                                        info="그린 뒤 claude CLI 로 장마다 오역·판독 오류를 고치고 덜 지운 자국을 경고로 남긴다. "
-                                             "앞장(표지·권두 일러스트·목차)과 본문 시작도 Claude 가 가린다. "
-                                             "장당 약 30초·$0.08(sonnet, API 정가 기준). 로그에 장마다·합계 토큰과 금액이 찍힌다")
+                                        info="그린 뒤 claude CLI 로 장마다 오역·판독 오류를 고치고 (페이지 그림을 보낼 때) 덜 지운 자국을 경고로 남긴다. "
+                                             "페이지 그림까지 보내면 장당 약 30초·$0.08(sonnet, API 정가 기준)이고, 글자만 보내면 덜 든다. 로그에 장마다·합계 토큰과 금액이 찍힌다")
+                review_dd = gr.Dropdown([(f"Claude · {m}", m) for m in CLAUDE_MODELS]
+                                        + ([] if _rm in CLAUDE_MODELS else [_rm]), value=_rm,
+                                        label="검수 모델 (Claude · Codex · Antigravity)", allow_custom_value=True,
+                                        info="Codex·Antigravity 모델은 화면이 뜨고 약 5초 뒤 목록에 들어온다(CLI 설치·로그인 필요). "
+                                             "고른 회사로 대사가 전송된다. Claude 는 sonnet 이 싸고 빠르고 opus 는 약 2배 비용")
+                send_dd = gr.Dropdown(SEND_CHOICES, value=_sd, label="검수에 보내는 것",
+                                      info="글자만: 오역·말투·호칭·문맥만 고치고, 판독이 의심되는 곳은 그 글자 부분만 잘라 보낸다. "
+                                           "효과음 변환·글자 색·덜 지운 자국 확인·표지 다시 그리기는 하지 않는다")
+            with gr.Row():
                 sfx_cb = gr.Checkbox(label="효과음·신음 손글씨 변환 (Claude 검수 때)", value=_sx,
-                                     info="원본으로 남긴 효과음·외침·신음과 탐지기가 놓친 글자까지 검수해, 번역할 것은 붓펜 "
+                                     info="페이지 그림을 보낼 때만 한다(위 '검수에 보내는 것'). 원본으로 남긴 효과음·외침·신음과 탐지기가 놓친 글자까지 검수해, 번역할 것은 붓펜 "
                                           "손글씨로 다시 그린다. 그런 장은 약 $0.15 더 든다(sonnet, API 정가 기준)")
                 letter_dd = gr.Dropdown([1, 2, 3], value=_lr, label="손글씨 식자 횟수",
                                         info="그린 뒤 보여 주고 고치는 횟수. 1 이 기본, 2 부터 장마다 사용량이 약 2배")
                 letter_local_cb = gr.Checkbox(label="손글씨를 로컬 모델로", value=_ll,
-                                              info="내 GPU 의 qwen3.8 이 그린다(쪽당 약 16초, Claude 사용량 없음). 실패하거나 "
-                                                   "큰 글씨가 있는 장만 Claude 가 그린다. 끄면 모두 Claude 가 그린다")
+                                              info=letter_info())
+            with gr.Row():
                 polish_cb = gr.Checkbox(label="대사 다듬기 (한 권 이어 읽기, 검수 뒤)", value=_pl,
                                         info="검수가 끝나면 한 권 대사를 Claude 가 이어 읽고 말투·호칭·이름 표기를 맞춘다. 한 권에 약 $0.2")
+                cover_cb = gr.Checkbox(label="표지 제목 Claude 로 다시 그리기", value=_cv,
+                                       info="페이지 그림을 보낼 때만 한다. 첫 장의 일본어 제목 로고를 지우고 Claude 가 SVG 로 그린 한글 로고를 얹는다. "
+                                            "sonnet 으로 약 $0.12(API 정가 기준)")
                 resume_cb = gr.Checkbox(label="남은 Claude 작업 이어서 하기", value=False,
                                         info="한도 때문에 못 한 검수·손글씨·표지만 다시 한다(5시간 한도가 풀린 뒤). "
                                              "같은 입력을 고르고 켜서 실행")
-                cover_cb = gr.Checkbox(label="표지 제목 Claude 로 다시 그리기", value=_cv,
-                                       info="첫 장의 일본어 제목 로고를 지우고 Claude 가 SVG 로 그린 한글 로고를 얹는다. "
-                                            "sonnet 으로 약 $0.12(API 정가 기준)")
-                review_dd = gr.Dropdown(REVIEW_MODELS if _rm in REVIEW_MODELS else REVIEW_MODELS + [_rm], value=_rm,
-                                        label="검수 모델", allow_custom_value=True,
-                                        info="sonnet 이 싸고 빠르다. opus 는 약 2배 비용. 다른 CLI 는 직접 적는다: "
-                                             "codex:gpt-5.6-luna, agy:gemini-4-neon-medium (그 회사로 대사가 전송된다)")
-                send_dd = gr.Dropdown(SEND_CHOICES, value=_sd, label="검수에 보내는 것",
-                                      info="글자만: 오역·말투·호칭·문맥만 고치고, 판독이 의심되는 곳은 그 글자 부분만 잘라 보낸다. "
-                                           "효과음 변환·글자 색·덜 지운 자국 확인·표지 다시 그리기는 하지 않는다")
             with gr.Row():
                 wait_cb = gr.Checkbox(label="한도에 걸리면 풀릴 때까지 기다렸다 이어서", value=True,
                                       info="Claude 5시간·주간 한도가 차면 로컬 단계(탐지·번역·그리기)는 끝까지 해 두고, "
@@ -671,10 +725,9 @@ def build() -> gr.Blocks:
             clear_btn.click(lambda: "", None, path, queue=False)
             up.upload(accept_upload, [up, path], path)
             out_btn.click(lambda cur: pick_out(cur), out_box, out_box, queue=False)
-            cfg_dd.change(lambda name: config_toggles(name), cfg_dd,
-                          [horiz_cb, font_cb, review_cb, review_dd, vert_cb, cover_cb, sfx_cb, letter_dd,
-                           letter_local_cb, polish_cb, send_dd], queue=False)
-            spec_inputs = [path, out_box, cfg_dd, renderer, force, rerender, debug_cb, zip_cb, front_cb,
+            toggles = [horiz_cb, font_cb, review_cb, review_dd, vert_cb, cover_cb, sfx_cb, letter_dd,
+                       letter_local_cb, polish_cb, send_dd]          # config_toggles 와 같은 순서
+            spec_inputs = [path, out_box, cfg_name, renderer, force, rerender, debug_cb, zip_cb, front_cb,
                            horiz_cb, font_cb, review_cb, review_dd, vert_cb, cover_cb, sfx_cb, letter_dd, resume_cb,
                            wait_cb, wordless_cb, letter_local_cb, polish_cb, send_dd]        # 순서는 runner.SPEC_KEYS 와 같다
             run_btn.click(run_pipeline, spec_inputs, [prog, log])
@@ -723,6 +776,23 @@ def build() -> gr.Blocks:
             page_dd.change(load_page, [page_dd, rend_dd], [orig_img, out_img, table, warn])
             rend_dd.change(load_page, [page_dd, rend_dd], [orig_img, out_img, table, warn])
             save_btn.click(save_and_render, [page_dd, rend_dd, table], [out_img, status])
+
+        with gr.Tab("설정"):
+            gr.Markdown("`config.yaml` 의 내용이다. 고치고 **저장**하면 다음 실행부터 적용된다. `#` 뒤는 설명이고, "
+                        "잘못 적은 값은 저장하지 않고 어디가 틀렸는지 알려 준다. 저장 직전 내용은 `logs/config.yaml.bak` 에 남는다. "
+                        "실행 탭에서 바꾼 체크박스는 이 파일보다 우선한다.")
+            with gr.Row():
+                cfg_save = gr.Button("저장", variant="primary", scale=1)
+                cfg_reload = gr.Button("파일에서 다시 읽기", scale=1)
+            cfg_msg = gr.Textbox(label="상태", lines=2, max_lines=6, interactive=False)
+            cfg_code = gr.Code(language="yaml", label="config.yaml", lines=30, max_lines=36, interactive=True)
+            cfg_loaded = gr.State("")
+            cfg_reload.click(read_config, None, [cfg_code, cfg_loaded, cfg_msg], queue=False)
+            cfg_save.click(save_config, [cfg_code, cfg_loaded],
+                           [cfg_loaded, cfg_msg, out_box, letter_local_cb, *toggles], queue=False)
+
+        demo.load(read_config, None, [cfg_code, cfg_loaded, cfg_msg], queue=False)
+        demo.load(model_choices, None, review_dd, show_progress="hidden")
     return demo
 
 

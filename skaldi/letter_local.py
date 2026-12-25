@@ -2,7 +2,8 @@
 
 모델은 글자마다 놓을 자리(x, y, 크기, 기울기)만 숫자로 내고, 글자와 SVG 는 코드가 만든다. SVG 전체를 쓰게 하면 느리고
 (qwen3.8 27B: 쪽당 72초 → 16초), 글자까지 쓰게 하면 '간다' 를 '가ンだ' 로 틀렸다(bench_lettering_speed.py).
-모델은 12GB 카드에 거의 다 올라가는 Q2 판을 쓴다. 크고 화려한 글씨는 Claude 가 나아서 파이프라인이 따로 보낸다."""
+기본 모델은 번역과 같은 gemma4 26B 다(쪽당 8초). 획 굵기·줄 방향·글자 기울기는 모델이 자주 틀려 원문 픽셀로 재서 맞춘다
+(source_look). 크고 화려한 글씨는 Claude 가 나아서 파이프라인이 따로 보낸다."""
 from __future__ import annotations
 
 import json
@@ -10,6 +11,7 @@ import re
 from pathlib import Path
 from typing import Any
 
+import cv2
 import numpy as np
 from PIL import Image
 
@@ -108,18 +110,114 @@ def stack(pos: list[list[float]], us: list[str], box: list[int]) -> list[list[fl
     return out
 
 
-def region_svg(d: dict[str, Any], us: list[str], ans: dict[str, Any], outline: str) -> str:
-    """영역 하나의 <text> 들. 테두리는 모든 글자 채움 아래에 먼저 깐다."""
+BRUSH_W, BRUSH_INK = 0.06, 0.10          # 붓글꼴(Nanum Brush Script)의 획 두께와 글자 하나의 잉크 넓이(글자 크기 1 기준, 잰 값)
+MAX_BOLD, MAX_LEAN = 0.06, 0.25          # 덧댈 획의 상한(더 두꺼우면 ㅇ 안이 메워진다), 글줄 기울기(가로/세로)의 상한
+UPRIGHT = (-8.0, 6.0)                    # 곧게 선 글자의 (가로획, 세로획) 각도(도). 인쇄체 あ 를 잰 값이라 여기를 0 으로 본다
+MAX_RISE, MAX_SLANT = (-20.0, 10.0), (-12.0, 15.0)      # 가로획을 기울이는 범위(- 가 오른쪽 위로), 세로획을 눕히는 범위(+ 가 '/')
+_KANA = re.compile(r"[^\W\d_]|[♡♥❤]")
+
+
+def _stroke_tilt(ink: np.ndarray) -> tuple[float, float]:
+    """(가로획, 세로획)의 평균 각도(도, 시계 방향이 +). 가로획 - 는 오른쪽 위로 올라감, 세로획 + 는 '/' 로 누움."""
+    w = ink.shape[1]
+    g = cv2.GaussianBlur(ink.astype(np.float32), (0, 0), max(1.0, w / 60))
+    gx, gy = cv2.Sobel(g, cv2.CV_32F, 1, 0), cv2.Sobel(g, cv2.CV_32F, 0, 1)
+    xx, yy, xy = (cv2.GaussianBlur(v, (0, 0), max(1.0, w / 30)) for v in (gx * gx, gy * gy, gx * gy))
+    ang = np.degrees(0.5 * np.arctan2(2 * xy, xx - yy)) + 90          # 획 방향 = 밝기가 변하는 방향과 직각
+    ang = (ang + 90) % 180 - 90
+    even = np.sqrt((xx - yy) ** 2 + 4 * xy ** 2) / (xx + yy + 1e-6)   # 방향이 뚜렷한 정도
+    wt, flat = np.hypot(gx, gy) * even, np.abs(ang) < 45
+    mean = lambda a, m, base: float((wt * m * a).sum() / (wt * m).sum()) if (wt * m).sum() > 0 else base   # noqa: E731
+    return mean(ang, flat, UPRIGHT[0]), mean(np.where(ang > 0, ang - 90, ang + 90), ~flat, UPRIGHT[1])
+
+
+def _line_lean(ink: np.ndarray, n: int) -> float:
+    """글줄이 옆으로 흐르는 정도 dx/dy(+ 는 아래로 갈수록 오른쪽). 글자가 셋 이하이면 큰 획 하나에 끌려가므로
+    (あッ: 치켜 올라간 획 때문에 반대로 나왔다) 아래쪽 글자가 위쪽보다 어느 쪽에 있는지와 평균한다."""
+    ys, xs = np.nonzero(ink)
+    top, h = ys.min(), np.ptp(ys) + 1
+    if h < 6:
+        return 0.0
+    slope = float(np.polyfit(ys, xs, 1)[0])
+    if n > 3:
+        return slope
+    low = ys >= top + 0.7 * h
+    if low.sum() < 10 or (~low).sum() < 10:
+        return slope
+    mid = lambda v: float(np.percentile(v, [3, 97]).mean())   # noqa: E731
+    return (slope + (mid(xs[low]) - mid(xs[~low])) / (0.5 * h)) / 2
+
+
+def source_look(arr: np.ndarray, r: Region, layout: list[dict] | None) -> tuple[float, float, float, float] | None:
+    """원문 글씨를 픽셀로 잰 (잉크 넓이 px², 글줄 기울기 dx/dy, 가로획·세로획을 기울일 각도). 어두운 글씨가 없으면 None.
+    모델은 굵은 붓글씨를 가늘다고 하거나, 곧은 글을 비스듬히 늘어놓거나, 글자마다 반대로 기울이는 일이 잦다."""
+    x1, y1, x2, y2 = r.box
+    crop = arr[y1:y2, x1:x2, :3].astype(np.float32) @ np.array([0.299, 0.587, 0.114], np.float32)
+    ink = (LT.erase_mask(arr, [r], layout)[y1:y2, x1:x2] > 0) & (crop < 90)
+    if ink.mean() < 0.01:
+        return None
+    lean = _line_lean(ink, len(_KANA.findall(r.text_ja)))
+    rise, slant = (max(lo, min(hi, a - base)) for a, base, (lo, hi) in zip(_stroke_tilt(ink), UPRIGHT, (MAX_RISE, MAX_SLANT)))
+    return float(ink.sum()), max(-MAX_LEAN, min(MAX_LEAN, lean)), rise, slant
+
+
+def straighten(pos: list[list[float]], box: list[int], lean: float) -> list[list[float]]:
+    """세로 글줄의 기울기를 원문의 것(lean)으로 바꾼다. 글자마다의 좌우 흔들림은 남긴다."""
+    ys = [p[1] for p in pos]
+    if len(pos) < 2 or box[3] - box[1] < box[2] - box[0] or any(b <= a for a, b in zip(ys, ys[1:])):
+        return pos
+    now, _ = np.polyfit(ys, [p[0] for p in pos], 1)
+    mid = sum(ys) / len(ys)
+    return [[x + (lean - float(now)) * (y - mid), y, s, r] for x, y, s, r in pos]
+
+
+def _turn(u: str, x: float, y: float, r: float, look: tuple | None) -> str:
+    """글자를 기울이는 transform. 통째로 돌리면 치켜 올라간 글씨의 세로획이 원문과 반대로 눕기 때문에
+    가로획과 세로획을 따로 기울인다. 하트는 찌그러지지 않게 돌리기만 한다."""
+    if look is None or u in LT.HEARTS:
+        r += (look[2] + look[3]) / 2 if look else 0.0
+        return f"rotate({r:.0f} {x:.1f} {y:.1f})"
+    a, b = np.tan(np.radians([look[2] + r, look[3] + r]))
+    return f"translate({x:.1f} {y:.1f}) matrix(1 {a:.3f} {-b:.3f} 1 0 0) translate({-x:.1f} {-y:.1f})"
+
+
+def untangle(pos: list[list[float]], us: list[str], box: list[int]) -> list[list[float]]:
+    """세로로 긴 자리에서 글자끼리 겹쳐 놓은 답은 차례대로 곧게 쌓는다(크기·기울기는 남긴다). gemma4 가 가끔
+    둘째 글자를 첫 글자 위에, 하트를 글자 옆에 겹쳐 놓는다. 겹치지 않은 배치는 그대로 둔다."""
+    if len(pos) < 2 or box[3] - box[1] < 1.3 * (box[2] - box[0]):
+        return pos
+    hit = any(abs(a[0] - b[0]) < 0.4 * (a[2] * _width(u) + b[2] * _width(v)) and abs(a[1] - b[1]) < 0.6 * min(a[2], b[2])
+              for i, (a, u) in enumerate(zip(pos, us)) for b, v in zip(pos[i + 1:], us[i + 1:]) if u.isalnum() or v.isalnum())
+    if not hit:
+        return pos
+    mid, y, out = sum(p[0] for p in pos) / len(pos), pos[0][1], []
+    for _, _, s, r in pos:
+        out.append([mid, y, s, r])
+        y += s
+    return out
+
+
+def region_svg(d: dict[str, Any], us: list[str], ans: dict[str, Any], outline: str,
+               look: tuple[float, float, float, float] | None = None) -> str:
+    """영역 하나의 <text> 들. 테두리는 모든 글자 채움 아래에 먼저 깐다. look(source_look)이 있으면 굵기·줄 방향·글자 기울기를 원문에 맞춘다."""
     plain = d["style"] == "plain"
     pos = [[float(x), float(y), max(8.0, float(s)), 0.0 if plain else max(-25.0, min(25.0, float(r)))]
            for x, y, s, r in ans["pos"]]
+    pos = straighten(untangle(pos, us, d["box"]), d["box"], look[1] if look else 0.0)
+    pos = stack(pos, us, d["box"]) or fit_box(pos, us, d["box"])
+    if look and not plain:                                # 글자마다의 흔들림은 조금만 남긴다(방향이 뒤집히지 않게)
+        mean = sum(p[3] for p in pos) / len(pos)
+        pos = [[x, y, s, max(-4.0, min(4.0, 0.3 * (r - mean)))] for x, y, s, r in pos]
+    heavy = MAX_BOLD if ans["bold"] or d["style"] == "bold" else MAX_BOLD / 2      # 원문을 잴 수 없을 때
+    if look and d["style"] != "bold":                     # 그린 글씨의 잉크 넓이가 원문과 같아지는 만큼 획을 덧댄다
+        heavy = max(0.0, min(MAX_BOLD, BRUSH_W * (look[0] / max(1.0, BRUSH_INK * sum(p[2] ** 2 for p in pos)) - 1)))
     fill = d["fill"] or "#000000"
     under, over = [], []
-    for u, (x, y, s, r) in zip(us, stack(pos, us, d["box"]) or fit_box(pos, us, d["box"])):
+    for u, (x, y, s, r) in zip(us, pos):
         font = LT.HEART_FONT if u in LT.HEARTS else "NanumSquareRound" if plain else "Nanum Brush Script"
         a = (f'x="{x:.1f}" y="{y:.1f}" font-family="{font}" font-size="{s:.1f}" text-anchor="middle" '
-             f'stroke-linejoin="round" transform="rotate({r:.0f} {x:.1f} {y:.1f})"')
-        bold = 0.0 if plain or not (ans["bold"] or d["style"] == "bold") else s * 0.06
+             f'stroke-linejoin="round" transform="{_turn(u, x, y, r, None if plain else look)}"')
+        bold = 0.0 if plain else s * heavy
         if outline:
             under.append(f'<text {a} fill="{outline}" stroke="{outline}" stroke-width="{s * 0.18 + bold:.1f}">{LT._xml(u)}</text>')
         over.append(f'<text {a} fill="{fill}" stroke="{fill}" stroke-width="{bold:.1f}">{LT._xml(u)}</text>')
@@ -136,8 +234,9 @@ def _white_outline(arr: np.ndarray, box: list[int]) -> bool:
         return False
 
 
-def design(cfg: Config, src: Path, original: Image.Image, rs: list[Region], log=print) -> tuple[str | None, list[dict[str, Any]], str]:
-    """lettering.design 의 로컬 판. (SVG 또는 None, 호출별 토큰, 오류)."""
+def design(cfg: Config, src: Path, original: Image.Image, rs: list[Region], log=print,
+           layout: list[dict] | None = None) -> tuple[str | None, list[dict[str, Any]], str]:
+    """lettering.design 의 로컬 판. layout 은 원문 글씨를 재는 데 쓴다. (SVG 또는 None, 호출별 토큰, 오류)."""
     from .review import _call_ollama, usage_line
 
     w, h = original.size
@@ -150,6 +249,7 @@ def design(cfg: Config, src: Path, original: Image.Image, rs: list[Region], log=
     rc.local_keep_alive, rc.local_text_only = "5m", False
     files = LT._font_files(cfg)
     arr = np.asarray(original)
+    by_id = {r.id: r for r in rs}
     usages: list[dict[str, Any]] = []
     for n in range(0, len(rs), GROUP):
         part = rs[n:n + GROUP]
@@ -176,7 +276,7 @@ def design(cfg: Config, src: Path, original: Image.Image, rs: list[Region], log=
                 line = d["outline"] or ans["outline"]
                 if not line and (d["fill"] or "#000000") < "#404040" and _white_outline(arr, d["box"]):
                     line = "#ffffff"
-                parts.append(region_svg(d, c, ans, line))
+                parts.append(region_svg(d, c, ans, line, source_look(arr, by_id[d["id"]], layout)))
         except (KeyError, TypeError, ValueError) as e:
             return None, usages, f"답 형식이 다름: {e!r}"
     svg, moved = LT.fix_hearts(LT._merge(None, "".join(parts), w, h), files, [r.box for r in rs])

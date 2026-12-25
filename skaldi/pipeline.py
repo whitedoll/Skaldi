@@ -279,7 +279,14 @@ class Pipeline:
             return [d.label for d in dets], [d.box for d in dets]
 
         first_is_cover = self._cover is not None and images[0] == self._cover
-        if self.cfg.review.enabled:
+        judge = self.cfg.frontmatter.judge
+        if judge == "local":
+            from .frontmatter import find_with_local
+
+            front = find_with_local(images, detect, self.cfg, log=lambda s: console.print(f"  {s}", markup=False))
+            if front is not None:
+                return front
+        elif judge == "review" and self.cfg.review.enabled:
             from .frontmatter import find_with_claude
             from .providers import sends_page
             from .review import available
@@ -1120,6 +1127,7 @@ class Pipeline:
         for src, page in pages:
             rs = LT.items(page)
             if rs and self.render_path(src, name).exists():
+                page.layout = self.layout_items(src, Image.open(src).convert("RGB"))   # 원문 글씨 굵기·기울기를 재는 데 쓴다(JSON 에는 안 남는다)
                 jobs.append((src, page, rs))
             else:
                 self._unmark(src, "letter")
@@ -1131,7 +1139,7 @@ class Pipeline:
         done, failed = [], []
         try:
             for src, page, rs in jobs:
-                svg, usages, err = LL.design(self.cfg, src, Image.open(src).convert("RGB"), rs,
+                svg, usages, err = LL.design(self.cfg, src, Image.open(src).convert("RGB"), rs, layout=page.layout,
                                              log=lambda s, n=src.name: console.print(f"  {n} {s}", markup=False))
                 if svg is None:
                     console.print(f"  [yellow]! {escape(src.name)} 로컬 식자 실패{f" → {label(self.cfg)} 가 그립니다" if sends_page(self.cfg) else ""}: {escape(err)}[/yellow]")

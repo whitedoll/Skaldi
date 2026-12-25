@@ -5,7 +5,7 @@ from pathlib import Path
 from typing import Any, Literal
 
 import yaml
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, Field, ValidationError, field_validator
 
 ROOT = Path(__file__).resolve().parent.parent
 
@@ -190,9 +190,11 @@ class FrontMatterCfg(BaseModel):
     logo_area: float = 0.05         # 페이지 면적 대비 이 이상인 '말풍선 밖 글자' = 제목 로고
     sat_margin: float = 0.05        # 본문 채도 중앙값보다 이만큼 높으면 컬러 페이지
     ratio_margin: float = 0.08      # 종횡비가 본문과 이만큼 다르면 판형이 다른 장
-    # Claude 검수(review.enabled)를 켜면 위 규칙 대신 Claude 가 앞 claude_pages 장을 보고 본문 시작을 가린다(실패하면 규칙)
-    claude_pages: int = 8
-    claude_image_side: int = 640    # 장마다 보내는 이미지 긴 변(px). 8장이면 입력 약 8천 토큰
+    # 누가 본문 시작을 가리나. local: 로컬 비전 모델(llm.vision_model)이 앞 judge_pages 장을 본다 | review: 검수를 켰을 때
+    # 검수 모델(Claude 등)이 본다 | rule: 위 규칙만. local·review 가 실패하면 규칙으로 물러난다
+    judge: Literal["local", "review", "rule"] = "local"
+    judge_pages: int = 8
+    judge_image_side: int = 640     # 장마다 보내는 이미지 긴 변(px)
 
 
 class WordlessCfg(BaseModel):
@@ -223,7 +225,7 @@ class ReviewCfg(BaseModel):
                                         # codex:gpt-5.6-luna, agy:gemini-4-neon-medium, ollama:모델(providers.py). test 011쪽: sonnet $0.08·30초,
                                         # opus 는 약 2배 비용에 조금 더 꼼꼼했다
     effort: str = ""                    # low | medium | high. 빈 값이면 CLI 기본. 낮추면 생각 토큰이 줄어 싸고 빠르다
-    send: Literal["auto", "text", "page"] = "auto"   # 검수에 무엇을 보내나. text: 글자만, 판독이 의심되는 곳만 글자 조각
+    send: Literal["auto", "text", "page"] = "text"   # 검수에 무엇을 보내나. text: 글자만, 판독이 의심되는 곳만 글자 조각
                                         # (review_text.py) | page: 페이지 그림도 | auto: Claude 는 page, 다른 CLI 는 text.
                                         # 로컬(ollama)은 밖으로 나가지 않으므로 늘 page. GUI '보내는 것', CLI --review-send
     max_crops: int = 4                  # text 일 때 장마다 그림 조각을 확인하는 곳의 상한(0 이면 조각도 안 보낸다)
@@ -237,7 +239,7 @@ class ReviewCfg(BaseModel):
                                         # 2 면 장마다 Claude 호출이 하나 늘어 사용량이 약 2배(GUI·CLI --letter-rounds)
     letter_backend: str = "local"       # 손글씨를 누가 그리나: local(로컬 모델이 먼저, 실패하거나 큰 글씨가 있는 장만 Claude) | claude
                                         # GUI '손글씨를 로컬 모델로', CLI --letter-local/--no-letter-local
-    letter_local_model: str = "hf.co/unsloth/Qwen3.8-27B-GGUF:UD-Q2_K_XL"   # Q4(17GB)는 12GB 카드에 반만 올라가 두 배 느리다
+    letter_local_model: str = "hf.co/unsloth/gemma-4-26B-A4B-it-qat-GGUF:UD-Q4_K_XL"   # 굵기·기울기는 원문을 재서 맞춘다. qwen3.8 27B Q2 와 모양이 비슷하고 두 배 빠르다
     letter_local_ctx: int = 8192        # 늘리면 GPU 에 덜 올라가 느려진다
     letter_claude_area: float = 0.02    # 영역 하나가 페이지의 이 비율 이상인 장은 Claude 가 그린다(실측 396장 중 11%). 0 이면 끔
     polish: bool = True                 # 검수가 끝나면 한 권 대사를 이어 읽고 말투·호칭·이름·흐름을 맞춘다(dialogue.py).
@@ -363,6 +365,35 @@ def _merge(base: dict, over: dict) -> dict:
     for k, v in over.items():
         out[k] = _merge(out[k], v) if isinstance(v, dict) and isinstance(out.get(k), dict) else v
     return out
+
+
+def unknown_keys(data: Any, model: type[BaseModel] = Config, at: str = "") -> list[str]:
+    """설정에 적혔지만 쓰이지 않는 항목(오타 등)의 자리. pydantic 은 모르는 항목을 말없이 버린다."""
+    out: list[str] = []
+    for k, v in (data or {}).items():
+        field = model.model_fields.get(k)
+        if field is None:
+            out.append(f"{at}{k}")
+        elif isinstance(field.annotation, type) and issubclass(field.annotation, BaseModel) and isinstance(v, dict):
+            out += unknown_keys(v, field.annotation, f"{at}{k}.")
+    return out
+
+
+def check_text(text: str) -> tuple[str, list[str]]:
+    """편집한 config.yaml 글이 쓸 만한지 본다. (오류 문구, 모르는 항목들). 오류가 없으면 빈 문자열."""
+    try:
+        data = yaml.safe_load(text)
+    except yaml.YAMLError as e:
+        mark = getattr(e, "problem_mark", None)
+        where = f"{mark.line + 1}번째 줄: " if mark else ""
+        return f"YAML 문법 오류 — {where}{getattr(e, 'problem', e)}", []
+    if not isinstance(data, dict):
+        return "내용이 비었거나 '항목: 값' 꼴이 아닙니다", []
+    try:
+        Config.model_validate(data)
+    except ValidationError as e:
+        return "값 오류 — " + "; ".join(f"{'.'.join(map(str, x['loc']))}: {x['msg']}" for x in e.errors()), []
+    return "", unknown_keys(data)
 
 
 def _read_yaml(path: Path, seen: tuple[Path, ...] = ()) -> dict[str, Any]:
