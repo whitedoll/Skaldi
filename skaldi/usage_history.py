@@ -119,7 +119,7 @@ def per_page(cfg, hist: list[dict[str, Any]] | None = None) -> tuple[float, floa
         n = sum(h["text_pages"] for h in tx)
         text, why = ((sum(h["text_usd"] for h in tx) / n, f"글자만 실측 {n}장") if n >= MIN_PAGES
                      else (BASE_TEXT * f, "글자만 기본값"))
-        return text + (BASE_POLISH * f if rc.polish else 0), 0.0, why
+        return text + BASE_POLISH * f, 0.0, why
 
     rv = _recent(hist, lambda h: h.get("model") == model and h.get("review_pages", 0) > 0)
     rv_pages = sum(h["review_pages"] for h in rv)
@@ -128,8 +128,7 @@ def per_page(cfg, hist: list[dict[str, Any]] | None = None) -> tuple[float, floa
     else:
         review, why = BASE_REVIEW * f, "기본값"
 
-    if rc.polish:                                    # 한 권 대사 다듬기도 장수에 비례한다
-        review += BASE_POLISH * f
+    review += BASE_POLISH * f                        # 한 권 대사 다듬기도 장수에 비례한다
 
     letter = 0.0
     if rc.extras and rc.letter_backend == "local":

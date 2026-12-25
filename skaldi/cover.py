@@ -8,8 +8,9 @@
    분할 모델의 글자 마스크 중 큰 것(제목)을 테두리까지 넓혀 LaMa 로 지운다. 넓힐 때는 아주 밝은 픽셀(흰 테두리)과
    아주 어두운 픽셀(테두리 바깥의 가는 선)로만 넓힌다. 밝은 쪽만 넓히면 어두운 선이 남아 얼룩으로 번졌고, 고르게
    넓히면 맞닿은 권수 배지 「3」 오른쪽 가장자리를 통째로 갉아 그 자리를 덮느라 로고가 배지를 가렸다(nashio 3권).
-2. 원본·지운 표지를 보여 주고 한국어 제목과 SVG 로고를 받는다(글꼴은 fonts/ 의 것만).
-3. resvg 로 그려 지운 표지에 얹고, 그 결과를 다시 보여 주며 고치게 한다(cover.rounds 번).
+2. 원본에서 지울 글자 자리만 남기고 나머지는 회색으로 덮은 그림을 보여 주고 한국어 제목과 SVG 로고를 받는다(글꼴은 fonts/ 의 것만).
+   표지 그림은 밖으로 보내지 않는다(lettering_only).
+3. resvg 로 그려 지운 표지에 얹는다. 고치게 할 때도 회색 바탕에 로고만 얹은 것을 보여 준다(cover.rounds 번).
 
 nashio 3권 표지 시험: sonnet 이 opus 보다 나았다(opus 는 「性활」로 배지를 통째로 덮었고 비용은 2.5배).
 지운 자리 중 원래 글자 밑이던 곳은 메워도 얼룩이 남으므로, 그 자리를 글자로 덮으라고 좌표를 알려 줘야 했다."""
@@ -31,8 +32,7 @@ from .review import _image_block, call_model, usage_line
 STAGE = "Claude 표지"
 
 _SCHEMA = {"type": "object", "properties": {
-    "title_ko": {"type": "string"}, "svg": {"type": "string"}, "notes": {"type": "string"},
-    "unerased": {"type": "array", "items": {"type": "array", "items": {"type": "integer"}, "minItems": 4, "maxItems": 4}}},
+    "title_ko": {"type": "string"}, "svg": {"type": "string"}, "notes": {"type": "string"}},
     "required": ["title_ko", "svg"]}
 
 _FONT_NOTES = {
@@ -69,13 +69,14 @@ _FONT_NOTES = {
 _SPECIMEN_TEXT = "제목 로고 사랑해 2"
 
 _FIRST = """일본 만화 표지의 제목 로고를 {target}로 바꿔 그린다. 너는 로고 디자이너다.
-첫 이미지는 원본 표지, 둘째는 제목을 지운 표지다(둘 다 {scale:.2f} 배로 줄여 보냈다. SVG 는 원래 크기 좌표로 그린다).
+첫 이미지는 원본 표지에서 글자 자리만 남기고 나머지 그림은 회색으로 덮은 것이다({scale:.2f} 배로 줄여 보냈다. SVG 는 원래 크기 좌표로
+그린다). 표지 그림은 보여 주지 않는다 — 네 SVG 는 내 쪽에서 제목을 지운 표지에 얹는다.
 판독기가 읽은 제목(틀리거나 빠졌을 수 있으니 원본 이미지에서 직접 읽어라): {title_ja}
 {hint}
 할 일:
 1) 표지에 어울리게 {target} 제목을 정한다. 뜻은 살리고, 말장난이 있으면 살린다. 너무 길면 표지 제목답게 다듬는다.
 2) 지운 표지 위에 얹을 제목 로고를 SVG 하나로 '그린다'. 글자를 한 줄로 타이핑한 것처럼 보이면 실패다 — 표지 디자이너가
-   손으로 다듬은 로고처럼 보여야 한다. 셋째 이미지는 원본 제목 글자를 크게 잘라 낸 것이다. 먼저 이것을 뜯어보고(notes 에
+   손으로 다듬은 로고처럼 보여야 한다. 둘째 이미지는 원본 제목 글자를 크게 잘라 낸 것이다. 먼저 이것을 뜯어보고(notes 에
    한두 줄로 적는다) 같은 기법을 {target} 글자에 옮긴다:
    - 겹: 원본 글자가 바깥에서 안으로 몇 겹인지 센다(예: 진한 바깥 테두리 → 굵은 흰 테두리 → 색 테두리 → 그라데이션 채움 →
      하이라이트 줄). 같은 순서·두께 비율로 겹친다 — 같은 글자를 stroke-width 를 줄여 가며 여러 번 겹쳐 그린다. 그림자나
@@ -87,7 +88,7 @@ _FIRST = """일본 만화 표지의 제목 로고를 {target}로 바꿔 그린�
      가장자리를 살짝 흔들어 손으로 그린 느낌을 낸다(scale 5 면 110px 글자도 뭉개져 못 읽는다). 채움 글자에만 걸고 테두리는
      덜 흔든다. 반듯한 디자인 글씨면 흔들지 않는다. 기울임은 skewX 로, 획 끝 모양은 글꼴과 stroke-linejoin 으로 맞춘다.
    - 장식: 원본 로고에 붙은 하트·별·반짝이·밑줄·속도선·작은 루비 글자·글자 뒤 색 도형 같은 장식을 <path> 로 비슷하게 그린다.
-   - 글꼴: 넷째 이미지는 쓸 수 있는 글꼴의 견본이다(글꼴 이름 옆에 그 글꼴로 쓴 글). 셋째 이미지의 원본 획(굵기, 모서리가
+   - 글꼴: 셋째 이미지는 쓸 수 있는 글꼴의 견본이다(글꼴 이름 옆에 그 글꼴로 쓴 글). 둘째 이미지의 원본 획(굵기, 모서리가
      둥근지 각진지, 획 끝이 뭉툭·뾰족·붓끝인지, 말랑한지 딱딱한지)과 견본을 한 줄씩 견주어 가장 닮은 두세 개를 notes 에
      이유와 함께 적고 그중 하나를 쓴다. 'Black Han Sans' 는 각지고 딱딱한 굵은 고딕이라 둥글거나 귀엽거나 손맛 있는 원본에
      쓰면 실패다 — 습관처럼 고르지 않는다. 굵고 각진 제목은 'Gasoek One'·'Black Han Sans'·'Gugi', 통통·귀여우면 'Bagel Fat One'·'Jua',
@@ -98,16 +99,11 @@ _FIRST = """일본 만화 표지의 제목 로고를 {target}로 바꿔 그린�
    쌓는 것은 폭이 글자 하나뿐인 좁은 띠 안에 써야 할 때만 한다. 원본 제목이 있던 영역(대략 {area})을 원본처럼 크게
    채운다 — 원본 글자 크기는 약 {glyph}px 이니 글자 크기(font-size)를 {min_size}px 이상으로 하고, 강조할 말은 더 크게 한다.
    멋을 내도 읽을 수는 있어야 한다.
-3) 지운 자리는 메웠지만 원래 글자 밑이던 곳, 특히 다른 그림(배지·로고·인물)과 맞닿은 가장자리는 얼룩이 남을 수 있다
-   (둘째 이미지에서 보인다). 그런 얼룩은 글자나 테두리로 덮는다.{cover_spots} 인물 얼굴처럼 중요한 그림과 남아 있는
-   다른 표지 요소(권수 배지·작가명 등)는 대부분 보이게 두되, 원본에서 제목이 걸쳐 있던 만큼은 걸쳐도 된다.
+3) 지운 자리는 메웠지만 얼룩이 남을 수 있으니 원래 글자가 있던 자리를 글자나 테두리로 덮는다.{cover_spots} 회색으로 덮인 곳은
+   네가 못 보는 그림이므로, 원본 글자가 차지하던 범위를 크게 벗어나 그리지 않는다.
 4) 지운 글 덩어리는 아래 목록과 같다. 제목뿐 아니라 부제·띠 문구·말풍선 문구까지 덩어리마다 그 자리에 번역을 그린다
    (지운 자리를 비워 두면 안 된다). 원본에서 글이 놓였던 띠·말칸 같은 바탕은 지우지 않았으니 그 위에 쓴다.
    지운 덩어리(원래 크기 좌표, ja 는 판독기가 읽은 원문 — 틀릴 수 있다): {blocks}
-5) 일본어 제목·부제 글자 중 지워지지 않고 둘째 이미지에 그대로 남은 것이 있으면 그 상자(원래 크기 좌표 [x1,y1,x2,y2])를
-   unerased 에 적는다 — 다음 회차 전에 그 자리를 지워 준다. 그 자리에도 번역이 들어가게 디자인한다(색 띠 위의 흰 글자처럼 띠는
-   두고 글자만 지워지니 띠 위에 쓴다). 제목·부제·띠 문구가 아닌 그림 속 글자(배경 만화 칸의 대사·효과음 등)는 지우지도
-   번역하지도 않는다.
 
 SVG 규칙:
 - <svg xmlns="http://www.w3.org/2000/svg" width="{w}" height="{h}" viewBox="0 0 {w} {h}">. 배경은 투명(배경 사각형 금지).
@@ -119,11 +115,11 @@ SVG 규칙:
 - <image>, 외부 파일·URL, <script>, <foreignObject> 금지.
 JSON 으로만 답한다: title_ko(정한 제목), svg(SVG 전체), notes(디자인 의도 한두 문장)."""
 
-_AGAIN = """방금 네 SVG 를 지운 표지에 얹은 결과가 둘째 이미지다(첫 이미지는 원본 표지). 셋째·넷째 이미지는 같은 자리를
+_AGAIN = """둘째 이미지는 방금 네 SVG 를 회색 바탕에 얹은 것이다(첫 이미지는 원본 글자만 남긴 것). 셋째·넷째 이미지는 같은 자리를
 확대한 것이다(셋째 원본 제목, 넷째 네 로고). 둘을 나란히 놓고 냉정하게 본다 — 가장 흔한 실패는 '글꼴로 타이핑한 글'처럼
 보이는 것이다. 점검: 겹(테두리·입체·그림자) 수와 두께 비율이 원본과 같은가, 글자마다 크기·기울기·위치 변화가 있어 한 덩어리
 로고로 보이는가, 원본의 손맛(흔들림·획 끝)과 장식을 옮겼는가, 색·그라데이션·번짐이 맞는가, 제목은 가로줄로 크게(세로로
-쌓기는 좁은 띠 안에서만) 원본 자리를 채우는가, 읽을 수 있는가, 중요한 그림을 가리지 않는가, 지운 흔적(얼룩)이 덮였는가.
+쌓기는 좁은 띠 안에서만) 원본 자리를 채우는가, 읽을 수 있는가, 원본 글자 자리를 벗어나지 않는가, 원본 글자 자리를 덮는가.
 가장 원본과 다른 점 두세 가지를 notes 에 적고 그것을 고친 SVG 전체를 다시 낸다(같은 규칙). 이미 충분히 좋으면 거의 그대로 내도 된다.
 title_ko 에는 표지 제목 그대로를 넣는다(수정 내용은 notes 에).
 지난 SVG:
@@ -291,6 +287,14 @@ def _compose(clean: Image.Image, svg: str, font_files: list[str]) -> Image.Image
     return Image.alpha_composite(clean.convert("RGBA"), logo).convert("RGB")
 
 
+def lettering_only(image: Image.Image, mask: np.ndarray) -> Image.Image:
+    """글자 자리(mask)의 원본 픽셀만 남기고 나머지는 회색으로 덮는다. 표지 AI 에게는 이 그림만 보낸다."""
+    a = np.asarray(image.convert("RGB"))
+    out = np.full_like(a, 128)
+    out[mask > 0] = a[mask > 0]
+    return Image.fromarray(out)
+
+
 def redraw_cover(cfg: Config, eraser, src: Path, image: Image.Image, items: list[dict] | None,
                  title_ja: str = "", title_ko: str = "", work: Path | None = None,
                  log=print, regions: list | None = None) -> tuple[Image.Image | None, dict[str, Any]]:
@@ -341,8 +345,8 @@ def redraw_cover(cfg: Config, eraser, src: Path, image: Image.Image, items: list
     spots = damaged_spots(a, np.asarray(clean), mask, core, min_px=int(0.0004 * w * h))
     # '반드시 덮어라' 로 쓰면 그 옆 배지까지 통째로 덮었다. 원본 제목이 걸쳤던 만큼만 걸치라고 한다
     spot_txt = (" 다음 자리(원래 크기 좌표 x1,y1,x2,y2)는 다른 그림의 가장자리가 제목 밑에 깔려 있던 곳이라 지운 뒤 얼룩이"
-                " 남았을 수 있다: " + ", ".join(str(b) for b in spots) + ". 원본에서 제목이 그 그림에 걸쳐 있던 만큼만 글자나"
-                " 흰 테두리를 걸쳐 얼룩을 가리고, 그 그림 자체는 대부분 보이게 둔다.") if spots else ""
+                " 남았을 수 있다: " + ", ".join(str(b) for b in spots) + ". 원본에서 제목이 걸쳐 있던 만큼만 글자나"
+                " 흰 테두리를 걸쳐 얼룩을 가린다.") if spots else ""
     if located:
         # 비전 모델이 읽은 원문을 그대로 쓴다(분할 모델이 놓친 로고는 OCR 결과도 없다)
         blocks = [{"box": b["box"], "ja": b["text"]} for b in located]
@@ -366,28 +370,26 @@ def redraw_cover(cfg: Config, eraser, src: Path, image: Image.Image, items: list
                          area=_area(mask), w=w, h=h, fonts=_font_list(font_files), glyph=glyph,
                          min_size=int(glyph * 0.7), cover_spots=spot_txt,
                          blocks=json.dumps(blocks, ensure_ascii=False))
-    again = _AGAIN.replace("덮였는지 본다.", "덮였는지 본다." + (
-        " 얼룩이 남았을 수 있는 자리: " + ", ".join(str(b) for b in spots) + " — 원본처럼 살짝만 걸쳐 가리고, 그 옆 그림"
-        "(배지 등)을 원본보다 더 가리지 않는다." if spots else ""))
     rec: dict[str, Any] = {"rounds": [], "spots": spots, "glyph": glyph, "locate": loc_rec}
     ys, xs = np.where(mask > 0)
     pad = int(0.03 * max(w, h))
     crop_box = (max(0, int(xs.min()) - pad), max(0, int(ys.min()) - pad),
                 min(w, int(xs.max()) + pad), min(h, int(ys.max()) + pad))
-    title_crop = image.crop(crop_box)
+    letters = lettering_only(image, mask)
+    blank = Image.new("RGB", image.size, (128, 128, 128))
+    title_crop = letters.crop(crop_box)
     # 견본 글은 기계 번역 제목 앞부분(빠진 글자가 네모로 보이게), 없으면 고정 문구
     sample = re.sub(r"\s+", " ", title_ko).strip()[:10] or _SPECIMEN_TEXT
-    data, usage, err = call_model(cfg, [_image_block(image, long_side), _image_block(clean, long_side),
-                                         _image_block(title_crop, 1280), _image_block(_specimen(font_files, sample), 1568),
+    data, usage, err = call_model(cfg, [_image_block(letters, long_side), _image_block(title_crop, 1280), _image_block(_specimen(font_files, sample), 1568),
                                          {"type": "text", "text": text}], _SCHEMA,
-                                   model=cc.model, effort=cc.effort, timeout=cc.timeout, page=src.name, stage=STAGE)
+                                   model=cc.model, effort=cc.effort, timeout=cc.timeout, page=src.name, stage=STAGE, crops=True)
     log(usage_line(usage, "Claude 표지 1회차") if usage else "Claude 표지 1회차")
     if err or not data:
         return None, {"error": err or "답 없음", **rec}
     if _blank(data.get("svg", "")):
         # 그리기를 거절하면 빈 SVG 를 돌려준다. 그걸 얹으면 제목·배지를 지운 바탕만 표지로 남았다
         # (Sei Shoujo Gakuen 2: 'R18' 배지가 검은 팔각형만 남음). 그리지 않았으면 실패로 보고 원본을 둔다
-        return None, {"error": f"Claude 가 제목을 그리지 않음: {data.get('notes', '')}".strip(), **rec}
+        return None, {"error": f"AI가 제목을 그리지 않음: {data.get('notes', '')}".strip(), **rec}
     out = None
     from .lettering import FIX_SIDEWAYS, sideways
 
@@ -396,13 +398,14 @@ def redraw_cover(cfg: Config, eraser, src: Path, image: Image.Image, items: list
     while n < rounds:
         n += 1
         if n > 1:
-            fix = FIX_SIDEWAYS if sideways(data["svg"]) else again
+            fix = FIX_SIDEWAYS if sideways(data["svg"]) else _AGAIN
+            logo = _compose(blank, data["svg"], font_files)
             # 전체 표지만 보여 주면 글자 질감 차이가 안 보여 '거의 그대로' 내곤 했다. 제목 자리를 확대해 나란히 보여 준다
-            new, usage, err = call_model(cfg, [_image_block(image, long_side), _image_block(out, long_side),
-                                                _image_block(title_crop, 1024), _image_block(out.crop(crop_box), 1024),
+            new, usage, err = call_model(cfg, [_image_block(letters, long_side), _image_block(logo, long_side),
+                                                _image_block(title_crop, 1024), _image_block(logo.crop(crop_box), 1024),
                                                 {"type": "text", "text": fix + data["svg"]}], _SCHEMA,
                                           model=cc.model, effort=cc.effort, timeout=cc.timeout,
-                                          page=src.name, stage=STAGE)
+                                          page=src.name, stage=STAGE, crops=True)
             log(usage_line(usage, f"Claude 표지 {n}회차") if usage else f"Claude 표지 {n}회차")
             if err or not new or _blank(new.get("svg", "")):
                 log(f"  고치기 실패, 앞 회차 것을 쓴다: {err or (new or {}).get('notes', '빈 SVG')}")
@@ -418,33 +421,6 @@ def redraw_cover(cfg: Config, eraser, src: Path, image: Image.Image, items: list
                 return None, {"error": f"SVG 를 그리지 못함: {ex}", **rec}
             break
         out = cur
-        boxes = [b for b in (data.get("unerased") or []) if isinstance(b, list) and len(b) == 4][:6]
-        if boxes and not rec.get("reerased"):
-            # Claude 가 짚은 남은 일본어 제목을 지우고 다음 회차에 그 지운 바탕 위에 다시 그리게 한다
-            from .lettering import erase_mask
-            from .page import Region
-
-            rs_ = [Region(id=-1, kind="free_text", box=[max(0, b[0]), max(0, b[1]), min(w, b[2]), min(h, b[3])])
-                   for b in boxes if b[2] > b[0] and b[3] > b[1]]
-            m2 = erase_mask(a, rs_, items)
-            for r_ in rs_:
-                x1, y1, x2, y2 = r_.box
-                area_ = max(1, (x2 - x1) * (y2 - y1))
-                if (m2[y1:y2, x1:x2] > 0).sum() < 0.08 * area_:
-                    m2[y1:y2, x1:x2] = 255          # 옅은 글자라 획이 거의 안 잡혔다(shuumatsu 'クール系')
-            if m2.any():
-                e = cfg.erase
-                old = (e.lama_size, e.lama_feather)
-                e.lama_size, e.lama_feather = cc.lama_size, cc.lama_feather
-                try:
-                    clean = Image.fromarray(eraser._inpaint(np.asarray(clean).copy(), m2))
-                finally:
-                    e.lama_size, e.lama_feather = old
-                out = _compose(clean, data["svg"], font_files)
-                rec["reerased"] = boxes
-                log(f"  남은 일본어 제목 {len(boxes)}곳을 더 지웠습니다")
-                if n == rounds:
-                    rounds += 1                    # 더 지운 바탕에서 한 번 더 그리게 한다
         rec["rounds"].append({"title_ko": data.get("title_ko", ""), "notes": data.get("notes", ""), "usage": usage})
         if work is not None:
             d = work / "cover"

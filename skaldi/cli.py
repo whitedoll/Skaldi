@@ -110,8 +110,6 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--letter-local", action=argparse.BooleanOptionalAction, default=None,
                     help="손글씨를 로컬 모델(review.letter_local_model)이 먼저 그리고, 실패하거나 큰 글씨가 있는 장만 Claude 가 "
                          "그린다(--no-letter-local 이면 모두 Claude). 주지 않으면 review.letter_backend")
-    ap.add_argument("--polish", action=argparse.BooleanOptionalAction, default=None,
-                    help="검수가 끝난 뒤 한 권 대사를 이어 읽고 말투·호칭·이름을 맞춘다(한 권에 약 $0.2). 주지 않으면 review.polish")
     ap.add_argument("--claude-max-usage", type=float, default=None,
                     help="Claude 5시간·주간 사용률이 이 %% 를 넘을 것 같으면 Claude 단계를 시작하지 않거나 멈춘다(기본 90, 0 이면 끔)")
     ap.add_argument("--claude-resume", action="store_true",
@@ -154,8 +152,6 @@ def main(argv: list[str] | None = None) -> int:
         cfg.review.letter_rounds = max(1, args.letter_rounds)
     if args.letter_local is not None:
         cfg.review.letter_backend = "local" if args.letter_local else "claude"
-    if args.polish is not None:
-        cfg.review.polish = args.polish
     if args.claude_max_usage is not None:
         cfg.review.max_usage_pct = args.claude_max_usage
     if args.claude_resume:

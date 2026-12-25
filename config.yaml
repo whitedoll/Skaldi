@@ -82,14 +82,14 @@ frontmatter:                    # 표지·속표지 같은 앞장은 번역하�
   ratio_margin: 0.08            # 종횡비가 본문과 이만큼 다르면 판형이 다른 장
 
 wordless:                       # 책 뒷부분의 대사 없는 장(그림만·효과음만)은 원본을 둔다 (GUI '대사 없는 뒷장 건너뛰기', CLI --no-skip-wordless)
-  skip: true                    # 탐지·분할·OCR 로만 판정하고 번역·지우기·그리기·Claude 검수는 하지 않는다
+  skip: true                    # 탐지·분할·OCR 로만 판정하고 번역·지우기·그리기·AI 대사검수는 하지 않는다
   after: 0.5                    # 앞에서부터 이 비율을 넘긴 장만 본다 (0.5 = 뒤 절반, 0 = 모든 장)
 
 perf:
   batch_pages: 4               # 이만큼씩 묶어 탐지·OCR → LLM → 그리기 순서로 돈다 (1이면 한 장씩)
                                 # 장마다 번갈아 하면 Ollama 와 VRAM 을 주고받느라 LLM 호출이 크게 느려진다
 
-cover:                          # 표지(첫 장) 제목 로고를 Claude CLI 가 SVG 로 다시 그린다. GUI '표지 제목 Claude 로 다시 그리기', CLI --cover
+cover:                          # 표지(첫 장) 제목 로고를 AI(cover.model)가 SVG 로 다시 그린다. GUI '표지 제목 AI로 다시 그리기', CLI --cover
   enabled: false
   model: sonnet                 # 시험에서 sonnet 이 opus 보다 나았다(opus 는 권수 배지를 덮고 2.5배 비쌌다)
   rounds: 2                     # 그린 결과를 보여 주고 고치게 하는 횟수. 회당 sonnet 약 $0.06(API 정가 기준)
@@ -98,12 +98,12 @@ cover:                          # 표지(첫 장) 제목 로고를 Claude CLI �
                                 # 분할 모델은 장식 로고 제목을 3분의 1쯤 통째로 놓친다. vlm 이 실패하면 seg 로 물러난다
   locate_model: qwen3-vl:30b-a3b-instruct   # ollama pull qwen3-vl:30b-a3b-instruct (19GB). 기본 태그 :30b 는 생각 전용판이라 안 된다
 
-review:                         # Claude CLI(claude -p)로 장마다 번역·깔끔함 검수. GUI 'Claude 검수' 체크, CLI --review
+review:                         # AI 대사검수: 장마다 번역·깔끔함 검수, 끝에 한 권 대사 다듬기. GUI 'AI 대사검수' 체크, CLI --review
   enabled: false
   model: sonnet                 # sonnet(장당 약 $0.08·30초, API 정가 기준) | opus(약 2배) | haiku
                                 # 다른 CLI 는 앞말을 붙인다: codex:gpt-5.6-luna | agy:gemini-4-neon-medium | ollama:모델
   send: text                    # 검수에 보내는 것: text(글자만, 의심되는 곳만 글자 조각) | page(페이지 그림도. 효과음·신음 변환,
-                                # 글자 색·덜 지운 자국 확인, 표지 다시 그리기는 page 라야 한다) | auto(Claude 는 page, Codex·Antigravity 는 text). CLI --review-send
+                                # 글자 색·덜 지운 자국 확인은 page 라야 한다. 표지는 늘 글자 부분만 보낸다) | auto(Claude 는 page, Codex·Antigravity 는 text). CLI --review-send
   max_crops: 4                  # text 일 때 장마다 글자 조각을 확인하는 곳의 상한 (0 이면 조각도 안 보낸다)
   effort: ""                    # low | medium | high. 빈 값이면 CLI 기본. 낮추면 생각 토큰이 줄어 싸고 빠르다
   apply_fixes: true             # 고친 번역으로 다시 그린다. false 면 JSON(review)과 로그에만 남긴다
@@ -122,9 +122,8 @@ review:                         # Claude CLI(claude -p)로 장마다 번역·깔
                                 # 굵기·줄 방향·기울기는 원문을 재서 맞추므로 모양은 hf.co/unsloth/Qwen3.8-27B-GGUF:UD-Q2_K_XL 와
                                 # 비슷하고 쪽당 8초로 두 배 빠르다(17쪽 비교)
   letter_claude_area: 0.02      # 글씨 하나가 페이지의 이 비율 이상인 장은 Claude 가 그린다 (0 이면 모두 로컬)
-  polish: true                  # 검수가 끝나면 한 권 대사를 이어 읽고 말투·호칭·이름을 맞춘다 (한 권에 약 $0.2)
   max_usage_pct: 90             # Claude 5시간·주간 사용률이 이 % 를 넘을 것 같으면 시작하지 않거나 그 자리에서 멈추고,
-                                # 못 한 단계는 작업 폴더 claude_pending.json 에 남긴다(GUI '남은 Claude 작업 이어서 하기', --claude-resume)
+                                # 못 한 단계는 작업 폴더 claude_pending.json 에 남긴다(GUI '남은 AI 작업 이어서 하기', --claude-resume)
 
 erase:
   bubble_padding: 6             # 글자 획 탐색 크롭 여백(px)

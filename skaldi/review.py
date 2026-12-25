@@ -644,7 +644,7 @@ def review_page(cfg: Config, page: Page, original: Path, rendered: Path) -> Revi
     text = _PROMPT.format(target=cfg.translate.target_lang, pairs=json.dumps(pairs, ensure_ascii=False),
                           extra_part=extra_part)
     schema = _SCHEMA
-    if rc.polish and provider(cfg) != "ollama":
+    if provider(cfg) != "ollama":
         text += "\n" + _SPEAKERS_PART
         schema = {**_SCHEMA, "properties": {**_SCHEMA["properties"], "speakers": _SPEAKERS_SCHEMA}}
     content = [_image_block(orig_img, rc.image_long_side), _image_block(rendered, rc.image_long_side)]
@@ -797,6 +797,7 @@ def usage_line(u: dict[str, Any], label: str = "Claude 검수") -> str:
     """'Claude 검수(sonnet) 입력 10,585(캐시 쓰기 10,583·읽기 0) · 출력 3,693(생각 2,105) · $0.079 · 29s'"""
     if not u:
         return ""
+    label = {"Claude 검수": "AI 대사검수", "Claude 글자 검수": "AI 대사검수(글자)"}.get(label, label)
     if u.get("backend") in NAMES:                    # 단계 이름은 'Claude …' 로 정해져 있어 실제로 부른 곳으로 바꿔 보여 준다
         label = label.replace("Claude", NAMES[u["backend"]], 1)
     total_in = u["input"] + u["cache_write"] + u["cache_read"]

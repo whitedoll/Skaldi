@@ -33,8 +33,8 @@ MAX_WAIT = 8 * 24 * 3600    # 이보다 오래 기다려야 하면(주간 한도
 SPEC_KEYS = ["paths_text", "out_root", "config_name", "renderer", "force", "rerender", "debug", "as_zip",
              "skip_front", "free_horizontal", "match_font", "review", "review_model", "vertical_text", "cover",
              "sfx", "letter_rounds", "claude_resume", "wait_limit", "skip_wordless",
-             "letter_local", "polish", "review_send"]
-# skip_wordless·letter_local·polish 는 맨 뒤에 붙였다. 예전에 저장한 예약(값이 없음)은 기본값 True 로 돈다. review_send 는 없으면 설정 파일 값
+             "letter_local", "review_send"]
+# skip_wordless·letter_local 은 맨 뒤에 붙였다. 예전에 저장한 예약(값이 없음)은 기본값 True 로 돈다. review_send 는 없으면 설정 파일 값
 
 
 def split_paths(text: str) -> list[str]:
@@ -78,8 +78,7 @@ def build_cmd(spec: dict[str, Any], targets: list[str], resume: bool = False) ->
               "--cover" if spec.get("cover") else "--no-cover",
               "--sfx" if spec.get("sfx") else "--no-sfx",
               "--letter-rounds", str(int(spec.get("letter_rounds") or 1)),
-              "--letter-local" if spec.get("letter_local", True) else "--no-letter-local",
-              "--polish" if spec.get("polish", True) else "--no-polish"]
+              "--letter-local" if spec.get("letter_local", True) else "--no-letter-local"]
     if resume or spec.get("claude_resume"):
         flags.append("--claude-resume")
     if spec.get("wait_limit"):
@@ -215,8 +214,8 @@ def run_job(spec: dict[str, Any], cancel: threading.Event | None = None
             break
         attempt += 1
         if attempt > MAX_ATTEMPTS:
-            log.append(f"! 한도 대기 후 이어서 하기를 {MAX_ATTEMPTS}번 했지만 남은 Claude 작업이 있습니다. "
-                       "나중에 '남은 Claude 작업 이어서 하기'로 마저 하세요.\n")
+            log.append(f"! 한도 대기 후 이어서 하기를 {MAX_ATTEMPTS}번 했지만 남은 AI 작업이 있습니다. "
+                       "나중에 '남은 AI 작업 이어서 하기'로 마저 하세요.\n")
             break
         from .review import _epoch
 
@@ -225,10 +224,10 @@ def run_job(spec: dict[str, Any], cancel: threading.Event | None = None
         until = max(until, time.time() + MIN_WAIT)
         if until - time.time() > MAX_WAIT:
             log.append(f"! 한도가 {time.strftime('%m-%d %H:%M', time.localtime(until))} 에야 풀려 기다리지 않습니다. "
-                       "그 뒤 '남은 Claude 작업 이어서 하기'로 마저 하세요.\n")
+                       "그 뒤 '남은 AI 작업 이어서 하기'로 마저 하세요.\n")
             break
         when = time.strftime("%m-%d %H:%M", time.localtime(until))
-        log.append(f"\n⏳ Claude 한도({st.get('limit_reason') or '사용 한도'}) — {len(limited)}개 입력의 남은 Claude 작업을 "
+        log.append(f"\n⏳ Claude 한도({st.get('limit_reason') or '사용 한도'}) — {len(limited)}개 입력의 남은 AI 작업을 "
                    f"{when} 에 이어서 합니다" + ("" if known else " (풀리는 시각을 몰라 30분 뒤 다시 확인)") + "\n")
         st.update(waiting_until=until, stage="한도 대기")
         while time.time() < until:
@@ -310,16 +309,15 @@ def estimate_spec(spec: dict[str, Any]) -> dict[str, Any]:
     cfg.review.extras = bool(spec.get("sfx"))
     cfg.review.letter_rounds = max(1, int(spec.get("letter_rounds") or 1))
     cfg.review.letter_backend = "local" if spec.get("letter_local", True) else "claude"
-    cfg.review.polish = bool(spec.get("polish", True))
     hist = load()
     review_usd, letter_usd, basis = per_page(cfg, hist)
     front = 2 if spec.get("skip_front", True) else 0          # 앞장(표지·속표지)은 검수하지 않는다(대략 2장)
-    from .providers import NAMES, provider, sends_page
+    from .providers import NAMES, provider
 
     who = provider(cfg)
     review_pages = sum(max(0, n - front) for n in pages) if spec.get("review") else 0
     claude_pages = review_pages if who == "claude" else 0     # 금액은 Claude 가 맡은 단계만 어림할 수 있다
-    claude_cover = spec.get("cover") and provider(cfg, cfg.cover.model) == "claude" and sends_page(cfg, cfg.cover.model)
+    claude_cover = spec.get("cover") and provider(cfg, cfg.cover.model) == "claude"
     usd = claude_pages * (review_usd + letter_usd) + (per_cover(cfg, hist) * len(targets) if claude_cover else 0)
     upp, upp_basis = usd_per_pct(cfg.review.usd_per_pct, hist)
     pct = usd / upp if upp else 0.0

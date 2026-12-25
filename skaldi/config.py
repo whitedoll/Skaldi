@@ -244,8 +244,6 @@ class ReviewCfg(BaseModel):
     letter_local_model: str = "hf.co/unsloth/gemma-4-26B-A4B-it-qat-GGUF:UD-Q4_K_XL"   # 굵기·기울기는 원문을 재서 맞춘다. qwen3.8 27B Q2 와 모양이 비슷하고 두 배 빠르다
     letter_local_ctx: int = 8192        # 늘리면 GPU 에 덜 올라가 느려진다
     letter_claude_area: float = 0.02    # 영역 하나가 페이지의 이 비율 이상인 장은 Claude 가 그린다(실측 396장 중 11%). 0 이면 끔
-    polish: bool = True                 # 검수가 끝나면 한 권 대사를 이어 읽고 말투·호칭·이름·흐름을 맞춘다(dialogue.py).
-                                        # 67장에 $0.19. GUI '대사 다듬기', CLI --polish/--no-polish
     max_usage_pct: float = 90           # 5시간·주간 사용률이 이를 넘을 것 같으면 Claude 단계를 시작하지 않거나 멈춘다(0 이면 끔)
     usd_per_pct: float = 0.30           # 사용률 1%p 에 드는 금액 어림(API 정가 기준, Pro 실측 0.30~0.35). 작업 중 실측으로 바뀐다
     week_ratio: float = 0.25            # 5시간 1%p 가 주간에서는 이만큼 움직인다(어림)

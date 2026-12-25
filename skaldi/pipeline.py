@@ -563,7 +563,7 @@ class Pipeline:
         """이어서 하기인데 남은 작업 기록도 렌더 결과도 없으면, 작업 폴더를 만들기 전에 이유를 알리고 멈춘다."""
         if self.resume and not (final / "claude_pending.json").exists() and not (final / renderer).is_dir():
             raise NothingToResumeError(
-                "이어서 할 작업이 없습니다. 아직 처리한 적이 없는 입력이면 '남은 Claude 작업 이어서 하기'"
+                "이어서 할 작업이 없습니다. 아직 처리한 적이 없는 입력이면 '남은 AI 작업 이어서 하기'"
                 f"(--claude-resume)를 끄고 실행하세요 (찾은 자리: {final})")
 
     def _work_dir(self, final: Path) -> Path:
@@ -629,7 +629,7 @@ class Pipeline:
             names = set(self._resume)
             cover_todo = first is not None and "cover" in self._resume.get(first.name, set())
             images = [p for p in images if p.name in names and self._resume[p.name] - {"cover"}]
-            console.print(f"[magenta]남은 Claude 작업 이어서: {len(images)}장"
+            console.print(f"[magenta]남은 AI 작업 이어서: {len(images)}장"
                           + (" + 표지" if cover_todo else "") + "[/magenta]")
             if not self._budget_gate(len(images), cover_todo):
                 self._save_pending()
@@ -676,13 +676,13 @@ class Pipeline:
 
     def _budget_gate(self, pages: int, cover: bool) -> bool:
         """작업 전에 한도를 어림한다. 모자랄 것 같으면 이유를 찍고 False."""
-        from .providers import provider, sends_page
+        from .providers import provider
         from .review import available, budget_ok, estimate_usd
 
         rm, cm = self.cfg.review.model, self.cfg.cover.model
         # 미리 어림할 수 있는 것은 Claude 몫뿐이다. 다른 CLI·로컬 모델이 맡은 단계는 뺀다
         pages = pages if provider(self.cfg, rm) == "claude" else 0
-        cover = cover and provider(self.cfg, cm) == "claude" and sends_page(self.cfg, cm)
+        cover = cover and provider(self.cfg, cm) == "claude"
         if not (pages or cover) or self.cfg.review.max_usage_pct <= 0 or not available(self.cfg, rm if pages else cm):
             return True
         est = estimate_usd(self.cfg, pages, cover)
@@ -698,7 +698,7 @@ class Pipeline:
 
             emit("limit", where="gate", reason=why, resets=resets_at(self.cfg))
             console.print("  [red]5시간 한도가 풀린 뒤 다시 실행하거나, review.max_usage_pct 를 올리거나, "
-                          "Claude 검수·표지를 끄고 실행하세요[/red]")
+                          "AI 대사검수·표지를 끄고 실행하세요[/red]")
         return ok
 
     def _mark(self, src: Path, stage: str) -> None:
@@ -753,7 +753,7 @@ class Pipeline:
             p.write_text(json.dumps({"reason": Budget.reason(), "pages": {k: sorted(v) for k, v in sorted(left.items())}},
                                     ensure_ascii=False, indent=1), encoding="utf-8")
             console.print(f"[yellow]! 검수·손글씨·표지 단계 {len(left)}장을 못 했습니다({Budget.reason() or ('작업이 끊김' if crashed else '한도 어림')}). "
-                          f"한도가 풀린 뒤 GUI '남은 Claude 작업 이어서 하기'(CLI --claude-resume)로 이어서 할 수 있습니다: "
+                          f"한도가 풀린 뒤 GUI '남은 AI 작업 이어서 하기'(CLI --claude-resume)로 이어서 할 수 있습니다: "
                           f"{', '.join(sorted(left))}[/yellow]")
         elif p.exists():
             p.unlink()
@@ -761,13 +761,9 @@ class Pipeline:
     def _redraw_cover(self, src: Path, renderers: list[str]) -> None:
         """표지 제목을 Claude 가 SVG 로 다시 그려 결과 자리에 둔다(cover.py). 실패하면 원본(또는 그린 결과)을 둔다."""
         from .cover import redraw_cover
-        from .providers import sends_page
         from .review import available, blocked, budget_ok, estimate_usd, label
 
         cm = self.cfg.cover.model
-        if not sends_page(self.cfg, cm):
-            console.print("[yellow]! 표지: 글자만 보내기라 다시 그리지 않고 그대로 둡니다[/yellow]")
-            return
         if not available(self.cfg, cm):
             console.print(f"[yellow]! 표지: {label(self.cfg, cm)} CLI 를 찾을 수 없어 건너뜁니다[/yellow]")
             return
@@ -937,7 +933,7 @@ class Pipeline:
         todo = []
         for src, page in pages.items():
             if rc.max_cost_usd > 0 and TOKENS.cost("claude") >= rc.max_cost_usd:
-                console.print(f"[yellow]! Claude 검수: 금액 한도 ${rc.max_cost_usd:.2f} 에 닿아 남은 장은 건너뜁니다[/yellow]")
+                console.print(f"[yellow]! AI 대사검수: 금액 한도 ${rc.max_cost_usd:.2f} 에 닿아 남은 장은 건너뜁니다[/yellow]")
                 break
             rendered = self.render_path(src, name)
             if rendered.exists():
@@ -1034,7 +1030,7 @@ class Pipeline:
         from .review import available, blocked, budget_ok, usage_line
 
         rc = self.cfg.review
-        if not (rc.polish and rc.apply_fixes and provider(self.cfg) != "ollama" and available(self.cfg)):
+        if not (rc.apply_fixes and provider(self.cfg) != "ollama" and available(self.cfg)):
             return
         if self._resume is None and not self._book:
             return

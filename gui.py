@@ -310,7 +310,7 @@ def progress_html(st: dict) -> str:
     if st.get("waiting_until") and not st.get("finished"):
         left = st["waiting_until"] - time.time()
         when = time.strftime("%m-%d %H:%M", time.localtime(st["waiting_until"]))
-        out.append(_bar(f"<b>⏳ Claude 한도 대기</b> &nbsp;{when} 에 남은 Claude 작업을 이어서 합니다",
+        out.append(_bar(f"<b>⏳ AI 한도 대기</b> &nbsp;{when} 에 남은 AI 작업을 이어서 합니다",
                         0.0, f"{fmt_time(left)} 남음", "#a855f7"))
         return "".join(out)
 
@@ -351,17 +351,16 @@ SEND_CHOICES = [("글자만 (의심되는 곳만 글자 조각)", "text"), ("페
                 ("자동 (Claude 는 페이지 그림, 다른 CLI 는 글자만)", "auto")]
 
 
-def config_toggles(config_name: str) -> tuple[bool, bool, bool, str, bool, bool, bool, int, bool, bool, str]:
-    """설정 파일의 (세로 글 가로쓰기, 원문 글꼴 따라가기, Claude 검수, 검수 모델, 세로쓰기 허용, 표지 다시 그리기,
-    효과음·신음 번역, 식자 횟수, 손글씨 로컬, 대사 다듬기, 검수에 보내는 것). 체크박스 처음 값으로 쓴다."""
+def config_toggles(config_name: str) -> tuple[bool, bool, bool, str, bool, bool, bool, int, bool, str]:
+    """설정 파일의 (세로 글 가로쓰기, 원문 글꼴 따라가기, AI 대사검수, 검수 모델, 세로쓰기 허용, 표지 다시 그리기,
+    효과음·신음 번역, 식자 횟수, 손글씨 로컬, 검수에 보내는 것). 체크박스 처음 값으로 쓴다."""
     try:
         c = load_config(ROOT / (config_name or "config.yaml"))
     except Exception:  # noqa: BLE001  (깨진 설정 파일이라도 화면은 뜨게)
-        return False, False, False, "sonnet", False, False, False, 1, True, True, "text"
+        return False, False, False, "sonnet", False, False, False, 1, True, "text"
     return (c.render.free_vertical == "horizontal", c.render.match_font, c.review.enabled,
             c.review.model or "sonnet", c.render.vertical_text, c.cover.enabled, c.review.extras,
-            max(1, c.review.letter_rounds), c.review.letter_backend == "local", c.review.polish,
-            c.review.send)
+            max(1, c.review.letter_rounds), c.review.letter_backend == "local", c.review.send)
 
 
 def model_choices():
@@ -652,8 +651,8 @@ def build() -> gr.Blocks:
                                             "끄면 앞장도 번역한다")
                 wordless_cb = gr.Checkbox(label="대사 없는 뒷장 건너뛰기", value=True,
                                           info="책 절반 이후(wordless.after)에서 그림만·효과음만 있는 장은 "
-                                               "번역·Claude 검수 없이 원본을 둔다. 끄면 그런 장도 평소처럼 처리한다")
-            _fh, _mf, _rv, _rm, _vt, _cv, _sx, _lr, _ll, _pl, _sd = config_toggles("config.yaml")
+                                               "번역·AI 대사검수 없이 원본을 둔다. 끄면 그런 장도 평소처럼 처리한다")
+            _fh, _mf, _rv, _rm, _vt, _cv, _sx, _lr, _ll, _sd = config_toggles("config.yaml")
             with gr.Row():
                 horiz_cb = gr.Checkbox(label="말풍선 밖 세로 글 가로쓰기", value=_fh,
                                        info="긴 세로 나레이션·대사를 원문 자리 근처에 가로로 쓰고 흰 외곽선 띠까지 지운다. "
@@ -665,8 +664,9 @@ def build() -> gr.Blocks:
                                       info="끄면 번역문을 모두 가로로 쓴다(말풍선 갈래·라벨·말풍선 밖 세로 글까지). "
                                            "말풍선 밖 세로 글은 가로쓰기를 켠 것처럼 흰 외곽선 띠까지 지운다")
             with gr.Row():
-                review_cb = gr.Checkbox(label="Claude 검수 (번역·깔끔함)", value=_rv,
-                                        info="그린 뒤 claude CLI 로 장마다 오역·판독 오류를 고치고 (페이지 그림을 보낼 때) 덜 지운 자국을 경고로 남긴다. "
+                review_cb = gr.Checkbox(label="AI 대사검수 (번역·깔끔함)", value=_rv,
+                                        info="그린 뒤 고른 검수 모델로 장마다 오역·판독 오류를 고치고 (페이지 그림을 보낼 때) 덜 지운 자국을 경고로 남긴다. "
+                                             "끝에는 한 권 대사를 이어 읽고 말투·호칭·이름 표기를 맞춘다. "
                                              "페이지 그림까지 보내면 장당 약 30초·$0.08(sonnet, API 정가 기준)이고, 글자만 보내면 덜 든다. 로그에 장마다·합계 토큰과 금액이 찍힌다")
                 review_dd = gr.Dropdown([(f"Claude · {m}", m) for m in CLAUDE_MODELS]
                                         + ([] if _rm in CLAUDE_MODELS else [_rm]), value=_rm,
@@ -675,7 +675,7 @@ def build() -> gr.Blocks:
                                              "고른 회사로 대사가 전송된다. Claude 는 sonnet 이 싸고 빠르고 opus 는 약 2배 비용")
                 send_dd = gr.Dropdown(SEND_CHOICES, value=_sd, label="검수에 보내는 것",
                                       info="글자만: 오역·말투·호칭·문맥만 고치고, 판독이 의심되는 곳은 그 글자 부분만 잘라 보낸다. "
-                                           "글자 색·덜 지운 자국 확인·표지 다시 그리기는 하지 않는다")
+                                           "글자 색·덜 지운 자국 확인은 하지 않는다. 표지는 이 값과 상관없이 글자 부분만 보낸다")
             with gr.Row():
                 sfx_cb = gr.Checkbox(label="효과음·신음 손글씨 변환", value=_sx,
                                      info="원본으로 남긴 효과음·신음을 번역해 붓펜 손글씨로 다시 그린다. 검수를 꺼도 되고, 그때는 옆의 "
@@ -687,12 +687,10 @@ def build() -> gr.Blocks:
                 letter_local_cb = gr.Checkbox(label="손글씨를 로컬 모델로", value=_ll,
                                               info=letter_info())
             with gr.Row():
-                polish_cb = gr.Checkbox(label="대사 다듬기 (한 권 이어 읽기, 검수 뒤)", value=_pl,
-                                        info="검수가 끝나면 한 권 대사를 Claude 가 이어 읽고 말투·호칭·이름 표기를 맞춘다. 한 권에 약 $0.2")
-                cover_cb = gr.Checkbox(label="표지 제목 Claude 로 다시 그리기", value=_cv,
-                                       info="페이지 그림을 보낼 때만 한다. 첫 장의 일본어 제목 로고를 지우고 Claude 가 SVG 로 그린 한글 로고를 얹는다. "
-                                            "sonnet 으로 약 $0.12(API 정가 기준)")
-                resume_cb = gr.Checkbox(label="남은 Claude 작업 이어서 하기", value=False,
+                cover_cb = gr.Checkbox(label="표지 제목 AI로 다시 그리기", value=_cv,
+                                       info="글자 자리만 남긴 그림을 보낸다(표지 그림은 안 보냄). 첫 장의 일본어 제목 로고를 지우고 AI가 SVG 로 그린 한글 로고를 얹는다. "
+                                            "모델은 설정의 cover.model 이고, sonnet 으로 약 $0.12(API 정가 기준)")
+                resume_cb = gr.Checkbox(label="남은 AI 작업 이어서 하기", value=False,
                                         info="한도 때문에 못 한 검수·손글씨·표지만 다시 한다(5시간 한도가 풀린 뒤). "
                                              "같은 입력을 고르고 켜서 실행")
             with gr.Row():
@@ -729,10 +727,10 @@ def build() -> gr.Blocks:
             up.upload(accept_upload, [up, path], path)
             out_btn.click(lambda cur: pick_out(cur), out_box, out_box, queue=False)
             toggles = [horiz_cb, font_cb, review_cb, review_dd, vert_cb, cover_cb, sfx_cb, letter_dd,
-                       letter_local_cb, polish_cb, send_dd]          # config_toggles 와 같은 순서
+                       letter_local_cb, send_dd]          # config_toggles 와 같은 순서
             spec_inputs = [path, out_box, cfg_name, renderer, force, rerender, debug_cb, zip_cb, front_cb,
                            horiz_cb, font_cb, review_cb, review_dd, vert_cb, cover_cb, sfx_cb, letter_dd, resume_cb,
-                           wait_cb, wordless_cb, letter_local_cb, polish_cb, send_dd]        # 순서는 runner.SPEC_KEYS 와 같다
+                           wait_cb, wordless_cb, letter_local_cb, send_dd]        # 순서는 runner.SPEC_KEYS 와 같다
             run_btn.click(run_pipeline, spec_inputs, [prog, log])
             est_btn.click(estimate_text, spec_inputs, est_box, queue=False)
             sched_btn.click(add_schedule, [when_box, until_box, *spec_inputs], [sched_msg, sched_tbl], queue=False)
