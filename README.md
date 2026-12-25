@@ -34,6 +34,8 @@ powershell -ExecutionPolicy Bypass -File scripts\setup.ps1
 4. 탐지·OCR·분할·LaMa 모델과 글꼴 내려받기 (약 1.5GB)
 5. GPU와 Ollama가 제대로 보이는지 점검
 
+> **상업적으로 쓰려면 먼저 확인할 것.** 기본으로 켜져 있는 분할 모델(koharu)은 학술·비상업 조건의 자료(Manga109)로 학습됐다. 상업 용도라면 `config.yaml` 의 `layout.enabled` 를 `false` 로 끈다. 모델별 조건은 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)에 있다.
+
 선택 옵션:
 
 ```bash
@@ -293,3 +295,7 @@ uv run python -m skaldi "book.zip" --config config_book.yaml
 - 생성 렌더러(AnyText)는 글자 정확도가 Pillow보다 낮다. 비교용으로 둔 것이다.
 - 분할 모델(koharu)은 Manga109로 학습된 학술·비상업 용도 모델이다.
 - 지우기 모델 `lama_large` 가중치(dreMaz/AnimeMangaInpainting)는 MIT, 그 바탕인 LaMa 와 `skaldi/lama.py` 의 신경망 구조는 Apache-2.0 이다. 자세한 고지는 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
+
+## 라이선스
+
+이 프로젝트의 자체 코드와 문서는 [Apache License 2.0](LICENSE)으로 배포한다. 글꼴, 에이전트 스킬, 내려받아 쓰는 모델은 각자의 라이선스를 따른다([THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)). 이 라이선스는 번역하는 만화에 대한 권리를 주지 않는다. 원본이나 번역본을 배포하려면 원저작권자의 허락이 필요하다.

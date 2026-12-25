@@ -1,6 +1,7 @@
 # 외부 구성 요소 라이선스 고지
 
-이 저장소가 쓰거나 내려받는 외부 코드·모델 중 지우기(LaMa)와 관련된 것의 라이선스를 정리한다.
+이 저장소가 쓰거나 내려받는 외부 코드·모델·글꼴의 라이선스를 정리한다. 자체 코드는 Apache-2.0(LICENSE)이고,
+여기 적힌 것은 각자의 라이선스를 따른다. 모델 가중치는 저장소에 넣지 않으며, 사용자가 각 배포처에서 받는다.
 (2026-11-30 에 각 배포처에서 확인한 내용이다. 배포하기 전에 다시 확인할 것.)
 
 ## 지우기 모델
@@ -43,9 +44,34 @@ FFCResNetGenerator 와 같은 구조)은 원본 LaMa 의 구조를 이 프로젝
 
 ## 그 밖의 모델
 
-- 분할 모델(koharu)은 Manga109 로 학습된 학술·비상업 용도 모델이다(README '주의').
-- 글꼴은 `fonts/`, `fonts/sfx/`, `fonts/display/` 의 OFL 무료 글꼴이다(각 OFL 파일 참고).
-- 표지 로고 비전 모델(`cover.locate_model`, 기본 Qwen3-VL 30B-A3B)은 Ollama 로 받아 쓴다. 저장소에 넣지 않는다.
+2026-12-25 에 각 배포처의 표기를 확인했다. 표기는 바뀔 수 있으니 상업적으로 쓰기 전에 다시 확인할 것.
+
+| 모델 | 쓰는 곳 | 표시된 라이선스 | 주의 |
+|---|---|---|---|
+| [ogkalu/comic-text-and-bubble-detector](https://huggingface.co/ogkalu/comic-text-and-bubble-detector) | 말풍선·글자 탐지 | Apache-2.0 | |
+| [mayocream/koharu-layout-rfdetr-seg-2xl-1152](https://huggingface.co/mayocream/koharu-layout-rfdetr-seg-2xl-1152) | 글자·효과음 분할(기본 켜짐) | other(별도 조건) | **Manga109(학술·비상업)로 학습. 상업적으로 쓰지 말 것.** `layout.enabled: false` 로 끌 수 있다 |
+| [genshiai-daichi/baberu-ocr](https://huggingface.co/genshiai-daichi/baberu-ocr) | 글자 판독 | Apache-2.0 | |
+| [Gemma 4 26B-A4B](https://huggingface.co/unsloth/gemma-4-26B-A4B-it-GGUF) | 번역·판독 재확인(Ollama) | Apache-2.0 | |
+| [Qwen3-VL 30B-A3B](https://huggingface.co/Qwen/Qwen3-VL-30B-A3B-Instruct) | 표지 로고 위치(Ollama) | Apache-2.0 | |
+| [Qwen3.8 27B](https://huggingface.co/unsloth/Qwen3.8-27B-GGUF) | 손글씨 식자(Ollama) | Apache-2.0 | |
+| [tolgacangoz/anytext](https://huggingface.co/tolgacangoz/anytext) | 생성 렌더러(선택 기능) | Apache-2.0 | 함께 받는 anytext-controlnet 도 Apache-2.0 |
+
+Claude 와 Gemini 는 외부 서비스이며, 각 서비스의 이용 약관을 따른다.
+
+## 본문·손글씨 글꼴 (`fonts/`, `fonts/sfx/`)
+
+모두 **SIL Open Font License 1.1** 이다. 전문은 같은 폴더의 `OFL-<이름>.txt` 에 있다. 글꼴 파일만 따로 파는 것은 안 된다.
+
+- `fonts/`: 나눔고딕, 나눔명조, 나눔손글씨 붓, 나눔손글씨 펜, 나눔스퀘어라운드, Noto Sans KR
+- `fonts/sfx/`: Black Han Sans, Do Hyeon, Dokdo, Gaegu, Jua, Nanum Brush Script
+- 나눔스퀘어라운드는 받은 곳에 라이선스 파일이 없었다. `OFL-NanumSquareRound.txt` 는 글꼴 파일 안의 저작권 표시에
+  OFL 1.1 전문을 붙여 만든 것이다. OFL 표기는 산돌구름 글꼴 안내에서 확인했다.
+
+## 에이전트 스킬 (`.agents/skills/`)
+
+`grill-me`, `grilling` 은 [mattpocock/skills](https://github.com/mattpocock/skills) 의 것이다.
+Copyright (c) 2026 Matt Pocock, MIT License — 전문은 `.agents/LICENSE-mattpocock-skills.txt`.
+(2026-12-25 의 원본과 비교하면 `grilling/SKILL.md` 만 내용이 다르다.)
 
 ## 표지 로고용 글꼴 (`fonts/display/`)
 
