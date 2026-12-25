@@ -30,6 +30,9 @@ _HANGUL_RE = re.compile(r"[가-힣]")
 _JA_RE = re.compile(r"[぀-ヿ一-鿿]")
 
 
+CLI_BACKENDS = {"claude": "Claude", "codex": "Codex", "agy": "Antigravity"}     # 구독으로 쓰는 CLI(로컬 LLM 합계에서 뺀다)
+
+
 @dataclass
 class TokenRow:
     page: str
@@ -40,7 +43,7 @@ class TokenRow:
     images: int
     seconds: float
     cost_usd: float | None = None   # 값을 알려 주는 백엔드(claude CLI)만. API 정가 기준
-    backend: str = "ollama"         # ollama | gemini | claude
+    backend: str = "ollama"         # ollama | gemini | claude | codex | agy
     cache_read: int = 0             # 입력 중 캐시에서 읽은 토큰(claude)
     cache_write: int = 0            # 입력 중 캐시에 새로 쓴 토큰(claude)
     thinking: int = 0               # 출력 중 생각 토큰(claude)
@@ -106,7 +109,7 @@ class TokenLog:
 
     def page_line(self, page: str) -> str:
         """한 장의 로컬 LLM 토큰 요약 한 줄(Claude 검수는 review.usage_line 이 따로 찍는다)."""
-        rows = [r for r in self.rows if r.page == page and r.backend != "claude"]
+        rows = [r for r in self.rows if r.page == page and r.backend not in CLI_BACKENDS]
         if not rows:
             return ""
         t = self.total(rows)
@@ -127,9 +130,22 @@ class TokenLog:
                 f" 입력 {t['prompt'] // n:,} · 출력 {t['output'] // n:,}) · 호출 시간 합 {t['seconds']:.0f}s",
                 "  (금액은 API 정가 기준이다. 구독으로 쓰면 그만큼 사용 한도가 줄어든다)"]
 
+    def cli_lines(self) -> list[str]:
+        """Codex·Antigravity 합계. 금액은 CLI 가 알려 주지 않아 토큰만 적는다. 호출이 없으면 빈 목록."""
+        out = []
+        for key, name in CLI_BACKENDS.items():
+            rows = [r for r in self.rows if r.backend == key]
+            if key == "claude" or not rows:
+                continue
+            t, n = self.total(rows), len(rows)
+            out.append(f"{name} 합계: {len({r.page for r in rows if r.page}) or n}장·호출 {n}번 · 입력 {t['prompt']:,}"
+                       f"(캐시 읽기 {t['cache_read']:,}) · 출력 {t['output']:,}(생각 {t['thinking']:,})"
+                       f" · 호출 시간 합 {t['seconds']:.0f}s")
+        return out
+
     def summary_lines(self) -> list[str]:
         """로컬 LLM(Ollama 등) 합계. 첫 줄은 늘, 나머지(단계·모델별)는 --debug 일 때 찍는다."""
-        rows = [r for r in self.rows if r.backend != "claude"]
+        rows = [r for r in self.rows if r.backend not in CLI_BACKENDS]
         if not rows:
             return []
         t = self.total(rows)

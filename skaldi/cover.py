@@ -26,7 +26,7 @@ import numpy as np
 from PIL import Image
 
 from .config import Config
-from .review import _image_block, call_claude, usage_line
+from .review import _image_block, call_model, usage_line
 
 STAGE = "Claude 표지"
 
@@ -377,7 +377,7 @@ def redraw_cover(cfg: Config, eraser, src: Path, image: Image.Image, items: list
     title_crop = image.crop(crop_box)
     # 견본 글은 기계 번역 제목 앞부분(빠진 글자가 네모로 보이게), 없으면 고정 문구
     sample = re.sub(r"\s+", " ", title_ko).strip()[:10] or _SPECIMEN_TEXT
-    data, usage, err = call_claude(cfg, [_image_block(image, long_side), _image_block(clean, long_side),
+    data, usage, err = call_model(cfg, [_image_block(image, long_side), _image_block(clean, long_side),
                                          _image_block(title_crop, 1280), _image_block(_specimen(font_files, sample), 1568),
                                          {"type": "text", "text": text}], _SCHEMA,
                                    model=cc.model, effort=cc.effort, timeout=cc.timeout, page=src.name, stage=STAGE)
@@ -398,7 +398,7 @@ def redraw_cover(cfg: Config, eraser, src: Path, image: Image.Image, items: list
         if n > 1:
             fix = FIX_SIDEWAYS if sideways(data["svg"]) else again
             # 전체 표지만 보여 주면 글자 질감 차이가 안 보여 '거의 그대로' 내곤 했다. 제목 자리를 확대해 나란히 보여 준다
-            new, usage, err = call_claude(cfg, [_image_block(image, long_side), _image_block(out, long_side),
+            new, usage, err = call_model(cfg, [_image_block(image, long_side), _image_block(out, long_side),
                                                 _image_block(title_crop, 1024), _image_block(out.crop(crop_box), 1024),
                                                 {"type": "text", "text": fix + data["svg"]}], _SCHEMA,
                                           model=cc.model, effort=cc.effort, timeout=cc.timeout,

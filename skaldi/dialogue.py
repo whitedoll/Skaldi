@@ -126,12 +126,12 @@ def apply(book: list[tuple[str, Page]], data: dict[str, Any]) -> dict[str, list[
 
 def polish(cfg: Config, book: list[tuple[str, Page]], glossary: dict) -> Polished:
     """book 은 (쪽 이름, Page) 를 책 순서대로. 고친 번역은 page 에 바로 반영한다."""
-    from .review import call_claude
+    from .review import call_model
 
     g = glossary_prompt(glossary)
     text = _PROMPT.format(target=cfg.translate.target_lang, glossary=f"\n작품 용어집(반드시 따른다):\n{g}\n" if g else "",
                           lines=script(book))
-    data, usage, err = call_claude(cfg, [{"type": "text", "text": text}], _SCHEMA, model=cfg.review.model,
+    data, usage, err = call_model(cfg, [{"type": "text", "text": text}], _SCHEMA, model=cfg.review.model,
                                    effort=cfg.review.effort, timeout=max(900, cfg.review.timeout), page="(한 권)", stage=STAGE)
     if err or not data:
         return Polished(error=err or "답 없음", usage=usage)

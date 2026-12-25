@@ -446,7 +446,7 @@ def design(cfg: Config, src: Path, original: Image.Image, erased: Image.Image, r
 
     페이지 전체는 줄여 보내므로 효과음 획의 모양이 뭉개진다. 영역마다 원본 조각을 크게 따로 붙이고, 사람이 고른 참고 식자
     예시(review.letter_reference)가 있으면 그것도 붙인다 — 예시가 있으니 말랑한 손글씨 느낌이 바로 나왔다(nashio 20쪽)."""
-    from .review import _image_block, call_claude, usage_line
+    from .review import _image_block, call_model, usage_line
 
     rc = cfg.review
     w, h = original.size
@@ -457,7 +457,7 @@ def design(cfg: Config, src: Path, original: Image.Image, erased: Image.Image, r
         return _merge(None, extra, w, h), [], ""
     files = _font_files(cfg)
     content = request(cfg, original, erased, rs, files)
-    data, usage, err = call_claude(cfg, content, _SCHEMA, model=rc.model, effort=rc.effort,
+    data, usage, err = call_model(cfg, content, _SCHEMA, model=rc.model, effort=rc.effort,
                                    timeout=rc.timeout, page=src.name, stage=STAGE)
     usages = [usage] if usage else []
     log(usage_line(usage, "Claude 식자 1회차") if usage else "Claude 식자 1회차")
@@ -474,7 +474,7 @@ def design(cfg: Config, src: Path, original: Image.Image, erased: Image.Image, r
             cont += [{"type": "text", "text": f"영역 #{r.id} 원본 | 지금"},
                      _image_block(_pair(_crop(original, r.box), _crop(cur, r.box)), 1024)]
         cont.append({"type": "text", "text": _AGAIN + svg})
-        new, usage, err = call_claude(cfg, cont, _SCHEMA, model=rc.model,
+        new, usage, err = call_model(cfg, cont, _SCHEMA, model=rc.model,
                                       effort=rc.effort, timeout=rc.timeout, page=src.name, stage=STAGE)
         if usage:
             usages.append(usage)
@@ -484,7 +484,7 @@ def design(cfg: Config, src: Path, original: Image.Image, erased: Image.Image, r
         svg = new["svg"]
     if sideways(svg):                              # 눕힌 글줄은 한 번 더 고치게 한다(규칙을 줘도 가끔 어긴다)
         log("  눕혀 쓴 글줄이 있어 한 번 더 고칩니다")
-        new, usage, err = call_claude(cfg, [_image_block(original, rc.image_long_side),
+        new, usage, err = call_model(cfg, [_image_block(original, rc.image_long_side),
                                             {"type": "text", "text": FIX_SIDEWAYS + svg}], _SCHEMA, model=rc.model,
                                       effort=rc.effort, timeout=rc.timeout, page=src.name, stage=STAGE)
         if usage:

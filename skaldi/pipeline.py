@@ -654,12 +654,17 @@ class Pipeline:
 
     def _budget_gate(self, pages: int, cover: bool) -> bool:
         """작업 전에 한도를 어림한다. 모자랄 것 같으면 이유를 찍고 False."""
+        from .providers import provider
         from .review import available, budget_ok, estimate_usd
 
-        if self.cfg.review.max_usage_pct <= 0 or not available(self.cfg):
+        rm, cm = self.cfg.review.model, self.cfg.cover.model
+        # 미리 어림할 수 있는 것은 Claude 몫뿐이다. 다른 CLI·로컬 모델이 맡은 단계는 뺀다
+        pages = pages if provider(self.cfg, rm) == "claude" else 0
+        cover = cover and provider(self.cfg, cm) == "claude"
+        if not (pages or cover) or self.cfg.review.max_usage_pct <= 0 or not available(self.cfg, rm if pages else cm):
             return True
         est = estimate_usd(self.cfg, pages, cover)
-        ok, why = budget_ok(self.cfg, est)
+        ok, why = budget_ok(self.cfg, est, rm if pages else cm)
         console.print(f"  Claude 예상 사용: 약 ${est:.2f}(API 정가 기준) — {why}", style="dim" if ok else "bold red",
                       markup=False)
         if not ok and self.defer_claude:
@@ -719,12 +724,12 @@ class Pipeline:
             from .review import resets_at
 
             if not crashed:
-                emit("limit", where="pending", pages=len(left), reason=Budget.hit or "한도 어림",
+                emit("limit", where="pending", pages=len(left), reason=Budget.reason() or "한도 어림",
                      resets=resets_at(self.cfg))
             p.parent.mkdir(parents=True, exist_ok=True)
-            p.write_text(json.dumps({"reason": Budget.hit, "pages": {k: sorted(v) for k, v in sorted(left.items())}},
+            p.write_text(json.dumps({"reason": Budget.reason(), "pages": {k: sorted(v) for k, v in sorted(left.items())}},
                                     ensure_ascii=False, indent=1), encoding="utf-8")
-            console.print(f"[yellow]! Claude 단계 {len(left)}장을 못 했습니다({Budget.hit or ('작업이 끊김' if crashed else '한도 어림')}). "
+            console.print(f"[yellow]! 검수·손글씨·표지 단계 {len(left)}장을 못 했습니다({Budget.reason() or ('작업이 끊김' if crashed else '한도 어림')}). "
                           f"한도가 풀린 뒤 GUI '남은 Claude 작업 이어서 하기'(CLI --claude-resume)로 이어서 할 수 있습니다: "
                           f"{', '.join(sorted(left))}[/yellow]")
         elif p.exists():
@@ -733,20 +738,19 @@ class Pipeline:
     def _redraw_cover(self, src: Path, renderers: list[str]) -> None:
         """표지 제목을 Claude 가 SVG 로 다시 그려 결과 자리에 둔다(cover.py). 실패하면 원본(또는 그린 결과)을 둔다."""
         from .cover import redraw_cover
-        from .review import available
+        from .review import available, blocked, budget_ok, estimate_usd, label
 
-        if not available(self.cfg):
-            console.print(f"[yellow]! 표지: '{self.cfg.review.command}' 를 찾을 수 없어 건너뜁니다[/yellow]")
+        cm = self.cfg.cover.model
+        if not available(self.cfg, cm):
+            console.print(f"[yellow]! 표지: {label(self.cfg, cm)} CLI 를 찾을 수 없어 건너뜁니다[/yellow]")
             return
-        from .review import Budget, budget_ok, estimate_usd
-
-        ok, why = budget_ok(self.cfg, estimate_usd(self.cfg, 0, True))
+        ok, why = budget_ok(self.cfg, estimate_usd(self.cfg, 0, True), cm)
         if not ok:
             console.print(f"  [yellow]! 표지: {escape(why)} — 건너뜁니다[/yellow]")
             self._mark(src, "cover")
             return
-        emit("stage", name="Claude 표지")
-        console.print(f"[magenta]{escape(src.name)} 표지 제목을 Claude({self.cfg.cover.model})가 다시 그립니다[/magenta]")
+        emit("stage", name=f"{label(self.cfg, cm)} 표지")
+        console.print(f"[magenta]{escape(src.name)} 표지 제목을 {label(self.cfg, cm)}({escape(cm)})가 다시 그립니다[/magenta]")
         image = Image.open(src).convert("RGB")
         items = self.layout_items(src, image)
         title_ja = title_ko = ""
@@ -762,7 +766,7 @@ class Pipeline:
                                 log=lambda s: console.print(f"  {s}", markup=False), regions=regions)
         if out is None:
             console.print(f"  [yellow]! 표지를 다시 그리지 못해 그대로 둡니다: {escape(str(rec.get('error')))}[/yellow]")
-            if Budget.hit:
+            if blocked(self.cfg, cm):
                 self._mark(src, "cover")
             return
         self._covered.add(src)
@@ -783,6 +787,8 @@ class Pipeline:
             console.print(ln, style="bold magenta" if i == 0 else "dim", markup=False)
         if TOKENS.claude_lines() and (ll := limits_line()):
             console.print(ll, style="bold magenta", markup=False)
+        for ln in TOKENS.cli_lines():
+            console.print(ln, style="bold magenta", markup=False)
         lines = TOKENS.summary_lines()
         if lines:
             console.print(lines[0], style="dim", markup=False)
@@ -869,12 +875,13 @@ class Pipeline:
         고친 번역이 있는 장만 다시 그린다(지운 그림은 그대로 쓰므로 1초 안팎)."""
         from concurrent.futures import ThreadPoolExecutor
 
-        from .review import apply_review, available, review_page, usage_line
+        from .review import apply_review, available, blocked, budget_ok, estimate_usd, label, review_page, usage_line
 
         rc = self.cfg.review
+        who = label(self.cfg)
         if not available(self.cfg):
             if not getattr(self, "_review_warned", False):
-                console.print(f"[yellow]! Claude 검수: '{rc.command}' 를 찾을 수 없어 건너뜁니다[/yellow]")
+                console.print(f"[yellow]! 검수: {who} CLI 를 찾을 수 없어 건너뜁니다[/yellow]")
                 self._review_warned = True
             return
         name = self.cfg.render.default if self.cfg.render.default in renderers else renderers[0]
@@ -888,11 +895,9 @@ class Pipeline:
                 todo.append((src, page, rendered))
         if not todo:
             return
-        from .review import Budget, budget_ok, estimate_usd
-
         ok, why = budget_ok(self.cfg, estimate_usd(self.cfg, len(todo)))
         if not ok:
-            console.print(f"[yellow]! Claude 검수: {escape(why)} — {len(todo)}장 건너뜁니다[/yellow]")
+            console.print(f"[yellow]! {who} 검수: {escape(why)} — {len(todo)}장 건너뜁니다[/yellow]")
             for src, _, _ in todo:
                 self._mark(src, "review")
             return
@@ -901,8 +906,8 @@ class Pipeline:
 
             for _, page, _ in todo:
                 add_layout_candidates(page)     # 탐지기가 놓친 글자·효과음 덩어리도 검수 후보로
-        emit("stage", name="Claude 검수")
-        console.print(f"[magenta]Claude 검수 {len(todo)}장 ({rc.model or '기본 모델'}, 동시 {rc.workers})[/magenta]")
+        emit("stage", name=f"{who} 검수")
+        console.print(f"[magenta]{who} 검수 {len(todo)}장 ({rc.model or '기본 모델'}, 동시 {rc.workers})[/magenta]")
 
         def one(item):
             src, page, rendered = item
@@ -911,13 +916,13 @@ class Pipeline:
         with ThreadPoolExecutor(max_workers=max(1, rc.workers)) as ex:
             results = list(ex.map(one, todo))
         for (src, page, _), res in zip(todo, results):
-            if res.error and (Budget.hit or res.error.startswith("건너뜀")):
+            if res.error and (blocked(self.cfg) or res.error.startswith("건너뜀")):
                 self._mark(src, "review")         # 한도 때문에 못 했다: 번역은 그대로 두고 나중에 이어서
-                console.print(f"[cyan]{escape(src.name)}[/cyan] [yellow]Claude 검수 못 함(한도)[/yellow]")
+                console.print(f"[cyan]{escape(src.name)}[/cyan] [yellow]{who} 검수 못 함(한도)[/yellow]")
                 continue
             n = apply_review(self.cfg, page, res, original=src)
             line = usage_line(res.usage)
-            console.print(f"[cyan]{escape(src.name)}[/cyan] " + escape(line or "Claude 검수")
+            console.print(f"[cyan]{escape(src.name)}[/cyan] " + escape(line or f"{who} 검수")
                           + f" · 고침 {len(page.review['fixes'])} · 색 {len(page.review['colors'])}"
                           + f" · 문제 {len(res.issues)}", markup=True)
             for f in page.review["fixes"]:
@@ -962,10 +967,11 @@ class Pipeline:
     def _polish_book(self, images: list[Path], glossary: dict, renderers: list[str]) -> None:
         """한 권 대사를 이어 읽고 말투·호칭·이름을 맞춘다(dialogue.py). 고친 장만 다시 그린다."""
         from . import dialogue
-        from .review import Budget, available, budget_ok, usage_line
+        from .providers import provider
+        from .review import available, blocked, budget_ok, usage_line
 
         rc = self.cfg.review
-        if not (rc.polish and rc.apply_fixes and rc.backend == "claude" and available(self.cfg)):
+        if not (rc.polish and rc.apply_fixes and provider(self.cfg) != "ollama" and available(self.cfg)):
             return
         if self._resume is None and not self._book:
             return
@@ -996,7 +1002,7 @@ class Pipeline:
         if res.usage:
             console.print("  " + escape(usage_line(res.usage, dialogue.STAGE)), style="dim")
         if res.error:
-            if Budget.hit:
+            if blocked(self.cfg):
                 self._mark(book[0][0], "dialogue")
             console.print(f"  [yellow]! 대사 다듬기 실패(번역은 그대로 둡니다): {escape(res.error)}[/yellow]")
             return
@@ -1035,13 +1041,15 @@ class Pipeline:
         """손글씨를 로컬 모델이 먼저 그리고, 실패했거나 큰 글씨가 있는 장은 Claude 가 그린다(review.letter_backend)."""
         from . import lettering as LT
         from . import letter_local as LL
+        from .providers import provider
+        from .review import label
 
         rc = self.cfg.review
         claude = list(pages)
-        if rc.letter_backend == "local" and rc.backend == "claude":
+        if rc.letter_backend == "local" and provider(self.cfg) != "ollama":
             why = LL.ready(self.cfg)
             if why:
-                console.print(f"[yellow]! 로컬 손글씨를 쓸 수 없어 Claude 로 그립니다: {escape(why)}[/yellow]")
+                console.print(f"[yellow]! 로컬 손글씨를 쓸 수 없어 {label(self.cfg)} 로 그립니다: {escape(why)}[/yellow]")
             else:
                 big = [(s, p) for s, p in pages if LL.needs_claude(self.cfg, LT.items(p), p.width, p.height)]
                 names = {s for s, _ in big}
@@ -1055,6 +1063,7 @@ class Pipeline:
         실패한 장을 돌려준다."""
         from . import lettering as LT
         from . import letter_local as LL
+        from .review import label
 
         jobs = []
         for src, page in pages:
@@ -1074,7 +1083,7 @@ class Pipeline:
                 svg, usages, err = LL.design(self.cfg, src, Image.open(src).convert("RGB"), rs,
                                              log=lambda s, n=src.name: console.print(f"  {n} {s}", markup=False))
                 if svg is None:
-                    console.print(f"  [yellow]! {escape(src.name)} 로컬 식자 실패 → Claude 가 그립니다: {escape(err)}[/yellow]")
+                    console.print(f"  [yellow]! {escape(src.name)} 로컬 식자 실패 → {label(self.cfg)} 가 그립니다: {escape(err)}[/yellow]")
                     failed.append((src, page))
                     continue
                 page.lettering = {"svg": svg, "sig": LT.signature(rs), "usage": usages, "by": "local"}
@@ -1110,7 +1119,7 @@ class Pipeline:
             jobs.append((src, page, rs, original, erased))
         if not jobs:
             return
-        from .review import Budget, budget_ok
+        from .review import blocked, budget_ok, label
 
         rounds = max(1, self.cfg.review.letter_rounds)
         ok, why = budget_ok(self.cfg, 0.06 * rounds * len(jobs))
@@ -1119,7 +1128,7 @@ class Pipeline:
             for src, *_ in jobs:
                 self._mark(src, "letter")
             return
-        emit("stage", name="Claude 식자")
+        emit("stage", name=f"{label(self.cfg)} 식자")
         console.print(f"[magenta]손글씨 식자 {len(jobs)}장 ({sum(len(j[2]) for j in jobs)}곳)[/magenta]")
 
         def one(job):
@@ -1130,7 +1139,7 @@ class Pipeline:
         with ThreadPoolExecutor(max_workers=max(1, self.cfg.review.workers)) as ex:
             outs = list(ex.map(one, jobs))
         for (src, page, rs, _, _), (svg, usages, err) in zip(jobs, outs):
-            if svg is None and Budget.hit:
+            if svg is None and blocked(self.cfg):
                 self._mark(src, "letter")
             if svg is None:
                 page.warnings.append(f"검수: 손글씨 식자 실패 — {err}")

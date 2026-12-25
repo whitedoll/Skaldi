@@ -90,6 +90,7 @@ cover:                          # 표지(첫 장) 제목 로고를 Claude CLI �
 review:                         # Claude CLI(claude -p)로 장마다 번역·깔끔함 검수. GUI 'Claude 검수' 체크, CLI --review
   enabled: false
   model: sonnet                 # sonnet(장당 약 $0.08·30초, API 정가 기준) | opus(약 2배) | haiku
+                                # 다른 CLI 는 앞말을 붙인다: codex:gpt-5.6-luna | agy:gemini-4-neon-medium | ollama:모델
   effort: ""                    # low | medium | high. 빈 값이면 CLI 기본. 낮추면 생각 토큰이 줄어 싸고 빠르다
   apply_fixes: true             # 고친 번역으로 다시 그린다. false 면 JSON(review)과 로그에만 남긴다
   workers: 3                    # 동시에 검수할 장 수 (GPU 를 쓰지 않는다)

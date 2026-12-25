@@ -138,14 +138,14 @@ def main() -> None:
         im = Image.open(src).convert("RGB")
         a = np.asarray(im)
         pages.append((spec, src, rs, im, Image.fromarray(cv2.inpaint(a, LT.erase_mask(a, rs, page.layout), 5, cv2.INPAINT_TELEA))))
-    orig = R.call_claude
+    orig = R.call_model
     for label in sys.argv[1:] or RUNS:
         model, compact = RUNS[label]
         cfg = load_config()
         rc = cfg.review
         rc.backend, rc.local_model, rc.local_keep_alive, rc.local_ctx = "ollama", model, "10m", CTX
         rc.letter_rounds, rc.timeout, rc.local_predict = 1, 300, 3000
-        R.call_claude = {"layout": compact_call, "xy": xy_call}.get(compact, orig)
+        R.call_model = {"layout": compact_call, "xy": xy_call}.get(compact, orig)
         (B.OUT / label).mkdir(exist_ok=True)
         for spec, src, rs, im, erased in pages:
             f = B.OUT / label / f"{B.pid(spec)}.json"

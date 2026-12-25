@@ -201,6 +201,25 @@ Claude 합계: 2장 · 입력 21,731(…) · 출력 7,258(생각 4,773) · $0.13
 
 금액은 API 정가 기준이다. 구독으로 쓰면 돈이 빠져나가지 않는 대신 그만큼 사용 한도가 준다. 그래서 작업 끝에 `구독 사용량(claude CLI 계정…): 5시간 40% → 41% · 주간 6% → 7%` 처럼 검수 첫 장과 마지막 장 때의 5시간·주간 사용률도 찍는다(1% 단위이고, 같은 계정의 다른 대화도 같은 한도를 쓰므로 그 사이 쓴 전부가 들어간다). test 쪽 기준 sonnet 이 장당 약 $0.07·30초, opus 는 약 2배다. 여러 장을 동시에 보낸다(`review.workers`, GPU 는 쓰지 않는다). `review.max_cost_usd` 로 한 작업의 금액 한도를, `review.effort: low` 로 생각 토큰을 줄일 수 있다. 페이지 이미지와 대사가 Anthropic 으로 전송되고, 성인 작품은 장에 따라 검수를 거절할 수 있다(그때는 번역을 그대로 둔다).
 
+
+### 다른 CLI 로 검수하기 (Codex · Antigravity)
+
+검수·손글씨·표지·앞장·대사 다듬기는 모델 이름 앞말로 부를 곳을 고른다. CLI 를 설치하고 로그인해 두어야 한다.
+
+| 모델 이름 | 부르는 곳 | 모델 목록 보기 |
+|---|---|---|
+| `sonnet` · `opus` · `haiku` | Claude CLI(`claude`) | |
+| `codex:gpt-5.6-luna` | OpenAI Codex CLI(`codex`) | `codex debug models` |
+| `agy:gemini-4-neon-medium` | Google Antigravity CLI(`agy`, Gemini CLI 의 후속) | `agy models` |
+| `ollama:qwen3-vl:8b-instruct` | 내 컴퓨터의 Ollama | `ollama list` |
+
+`--review-model`(검수·손글씨·앞장·대사 다듬기)과 `--cover-model`(표지), 또는 GUI '검수 모델' 칸에 직접 적는다.
+
+- 고른 회사로 만화 페이지 그림이 전송된다. 성인물은 거절되거나 약관에 걸릴 수 있다.
+- Codex·Antigravity 는 금액을 알려 주지 않아 토큰만 찍고(남은 한도는 `agy usage` 등으로 직접 본다), 사용량 어림은 Claude 몫만 한다.
+  한도 오류를 만나면 그 CLI 만 멈추고 나머지 장은 이어서 하기로 남긴다.
+- Antigravity 는 대화 기록이 그 CLI 쪽에 남는다(끄는 옵션이 없다).
+
 ## 작품별 설정
 
 ### 용어집 — 이름 표기와 말투

@@ -120,7 +120,10 @@ def main(argv: list[str] | None = None) -> int:
                     help="작업 전 한도 어림이 모자라도 작업을 막지 않고, 모자라는 Claude 단계만 claude_pending.json 에 "
                          "미뤄 둔다(한도가 풀린 뒤 --claude-resume 으로 이어서 한다. GUI 가 기다렸다 자동으로 부른다)")
     ap.add_argument("--review-model", default=None,
-                    help="검수에 쓸 Claude 모델 (sonnet | opus | haiku). 주지 않으면 review.model")
+                    help="검수에 쓸 모델. Claude 는 sonnet | opus | haiku, 다른 CLI 는 codex:gpt-5.6-luna · "
+                         "agy:gemini-4-neon-medium · ollama:모델 처럼 앞말을 붙인다. 주지 않으면 review.model")
+    ap.add_argument("--cover-model", default=None,
+                    help="표지 제목을 다시 그릴 모델(--review-model 과 같은 꼴). 주지 않으면 cover.model")
     ap.add_argument("--export-only", action="store_true",
                     help="모델을 돌리지 않고, 이미 처리된 작업 폴더에서 결과만 내보낸다")
     args = ap.parse_args(argv)
@@ -138,6 +141,8 @@ def main(argv: list[str] | None = None) -> int:
         cfg.review.enabled = args.review
     if args.review_model:
         cfg.review.model = args.review_model
+    if args.cover_model:
+        cfg.cover.model = args.cover_model
     if args.sfx is not None:
         cfg.review.extras = args.sfx
     if args.letter_rounds is not None:

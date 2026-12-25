@@ -147,7 +147,7 @@ def find_with_claude(images: list[Path], cfg, log=print) -> dict[Path, str] | No
 
     규칙 판정(find)은 앞 4장까지만, 말풍선 글자 수·제목 로고 크기·채도로 보아서 컬러 일러스트가 여러 장이거나
     목차·인물 소개처럼 글자가 많은 앞장을 놓친다. 실패하면 None 을 돌려 규칙 판정으로 넘어간다."""
-    from .review import _image_block, call_claude, usage_line
+    from .review import _image_block, call_model, label, usage_line
 
     fc = cfg.frontmatter
     pages = images[:max(1, fc.claude_pages)]
@@ -156,7 +156,7 @@ def find_with_claude(images: list[Path], cfg, log=print) -> dict[Path, str] | No
         content.append({"type": "text", "text": f"p{i}"})
         content.append(_image_block(p, fc.claude_image_side))
     content.append({"type": "text", "text": _CLAUDE_PROMPT.format(n=len(pages), last=len(pages))})
-    data, usage, err = call_claude(cfg, content, _CLAUDE_SCHEMA, model=cfg.review.model, effort=cfg.review.effort,
+    data, usage, err = call_model(cfg, content, _CLAUDE_SCHEMA, model=cfg.review.model, effort=cfg.review.effort,
                                    timeout=cfg.review.timeout, page=pages[0].name, stage="Claude 앞장")
     if usage:
         log(usage_line(usage, "Claude 앞장 판정"))
@@ -167,4 +167,4 @@ def find_with_claude(images: list[Path], cfg, log=print) -> dict[Path, str] | No
     start = max(1, min(start, len(pages) + 1))
     why = {int(p.get("page", 0)): f"{p.get('kind', '')}: {p.get('why', '')}".strip(": ")
            for p in data.get("pages") or [] if isinstance(p, dict)}
-    return {pages[i]: "Claude — " + (why.get(i + 1) or "앞장") for i in range(start - 1)}
+    return {pages[i]: f"{label(cfg)} — " + (why.get(i + 1) or "앞장") for i in range(start - 1)}

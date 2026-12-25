@@ -34,6 +34,7 @@ from .config import Config
 from .llm import TOKENS, extract_json
 from .normalize import normalize_ko
 from .page import Page
+from .providers import NAMES, call_cli, command, provider, split_model
 
 STAGE = "Claude 검수"
 
@@ -178,13 +179,32 @@ class Budget:
     앞으로 쓸 양을 어림해, review.max_usage_pct 를 넘을 것 같으면 Claude 단계를 멈춘다. 한도 오류를 한 번 만나면 그 뒤
     호출은 하지 않는다(shuumatsu: 5시간 한도에 걸린 뒤에도 9번을 더 불러 모두 실패했다)."""
 
-    hit = ""            # 멈춘 이유(비었으면 계속)
-    resets: float | None = None     # 한도 오류 문구에서 읽은 풀리는 시각(epoch 초). 사용률 기록이 없을 때 쓴다
+    # 회사마다 한도가 따로라 CLI 별로 적는다(Codex 가 막혀도 표지를 그리는 Claude 는 계속한다)
+    hits: dict[str, str] = {}               # {CLI: 멈춘 이유}
+    resets: dict[str, float | None] = {}    # {CLI: 한도 오류 문구에서 읽은 풀리는 시각(epoch 초)}. 사용률 기록이 없을 때 쓴다
 
     @classmethod
     def reset(cls) -> None:
-        cls.hit = ""
-        cls.resets = None
+        cls.hits, cls.resets = {}, {}
+
+    @classmethod
+    def stop(cls, prov: str, text: str) -> None:
+        cls.hits[prov] = f"{NAMES[prov]} 사용 한도에 걸림: {text[:120]}"
+        cls.resets[prov] = _resets_from_text(text)
+
+    @classmethod
+    def reason(cls) -> str:
+        return " / ".join(cls.hits.values())
+
+
+def blocked(cfg: Config, model: str | None = None) -> str:
+    """이 모델(기본은 review.model)의 CLI 가 한도에 걸려 멈췄으면 그 이유, 아니면 빈 문자열."""
+    return Budget.hits.get(provider(cfg, model), "")
+
+
+def label(cfg: Config, model: str | None = None) -> str:
+    """로그에 쓸 이름: Claude | Codex | Antigravity | 로컬."""
+    return NAMES[provider(cfg, model)]
 
 
 def _usage_pct() -> tuple[float | None, float | None]:
@@ -218,12 +238,16 @@ def probe(cfg: Config) -> None:
                 "required": ["a"]}, model="haiku", timeout=60, stage="Claude 한도 확인")
 
 
-def budget_ok(cfg: Config, est_usd: float) -> tuple[bool, str]:
-    """est_usd 만큼 더 써도 한도(review.max_usage_pct)를 넘지 않을 것 같은가. (가능, 설명)."""
-    if cfg.review.backend == "ollama":
+def budget_ok(cfg: Config, est_usd: float, model: str | None = None) -> tuple[bool, str]:
+    """model(기본은 review.model)로 est_usd 만큼 더 써도 한도(review.max_usage_pct)를 넘지 않을 것 같은가. (가능, 설명).
+    Claude 말고는 사용률을 알 수 없어, 한도 오류를 만나기 전까지는 막지 않는다."""
+    prov = provider(cfg, model)
+    if prov == "ollama":
         return True, "로컬 모델 — 한도 없음"
-    if Budget.hit:
-        return False, Budget.hit
+    if Budget.hits.get(prov):
+        return False, Budget.hits[prov]
+    if prov != "claude":
+        return True, f"{NAMES[prov]} 는 남은 한도를 미리 알 수 없어 그대로 진행"
     limit = cfg.review.max_usage_pct
     if limit <= 0:
         return True, ""
@@ -293,6 +317,10 @@ def _resets_from_text(text: str) -> float | None:
 def resets_at(cfg: Config) -> float | None:
     """지금 막힌 한도가 풀리는 시각(epoch 초). 주간 사용률이 한도(review.max_usage_pct)에 닿았으면 주간 창,
     아니면 5시간 창의 resetsAt. 사용률 기록이 없으면 한도 오류 문구에서 읽은 시각, 그것도 없으면 None."""
+    others = [p for p in Budget.hits if p != "claude"]
+    if others and "claude" not in Budget.hits:      # 막힌 것이 다른 CLI 면 Claude 의 창과 상관없다
+        known = [t for t in (Budget.resets.get(p) for p in others) if t]
+        return max(known) if known else None
     if LIMITS:
         last = max(LIMITS, key=lambda d: d["time"])
         limit = cfg.review.max_usage_pct or 100
@@ -301,12 +329,13 @@ def resets_at(cfg: Config) -> float | None:
             return _epoch(last.get("seven_day_resets"))
         if _epoch(last.get("five_hour_resets")):
             return _epoch(last.get("five_hour_resets"))
-    return Budget.resets
+    return Budget.resets.get("claude")
 
 
 def _is_limit_error(text: str) -> bool:
     t = (text or "").lower()
-    return "hit your" in t or "usage limit" in t or "rate limit" in t or "limit · resets" in t
+    return any(w in t for w in ("hit your", "usage limit", "rate limit", "limit · resets",
+                                "resource_exhausted", "quota exceeded", "exceeded your", "quota reached"))
 
 
 def _hex(s: Any) -> list[int] | None:
@@ -332,10 +361,12 @@ def limits_line() -> str:
     return ("구독 사용량(claude CLI 계정, 첫 호출·마지막 호출 기준): " + " · ".join(parts)) if parts else ""
 
 
-def available(cfg: Config) -> bool:
-    if cfg.review.backend == "ollama":
-        return bool(cfg.review.local_model)
-    return shutil.which(cfg.review.command) is not None
+def available(cfg: Config, model: str | None = None) -> bool:
+    """이 모델(기본은 review.model)을 부를 CLI 가 있는가."""
+    prov = provider(cfg, model)
+    if prov == "ollama":
+        return bool(cfg.review.local_model or split_model(cfg.review.model if model is None else model)[1])
+    return shutil.which(command(cfg, prov)) is not None
 
 
 def _image_block(path: Path | Image.Image, long_side: int) -> dict[str, Any]:
@@ -433,17 +464,36 @@ def _result_event(stdout: str) -> dict[str, Any] | None:
     return None
 
 
+def call_model(cfg: Config, content: list[dict[str, Any]], schema: dict[str, Any], *, model: str = "",
+               effort: str = "", timeout: int = 300, page: str = "", stage: str = STAGE
+               ) -> tuple[dict[str, Any] | None, dict[str, Any], str]:
+    """모델 이름 앞말(codex: · agy: · ollama:, 없으면 Claude)에 맞는 곳을 부른다. (JSON 답, 토큰·비용, 오류 문구).
+    검수·손글씨·표지·앞장·대사 다듬기가 모두 이 함수를 거친다. content 는 Claude 식 블록 목록이다."""
+    prov, name = provider(cfg, model), split_model(model)[1]
+    if prov == "ollama":
+        if cfg.review.backend != "ollama":           # 'ollama:모델' 로 고른 경우
+            cfg = cfg.model_copy(deep=True)
+            cfg.review.local_model = name
+        return _call_ollama(cfg, content, schema, timeout=timeout, page=page, stage=stage)
+    if prov == "claude":
+        return call_claude(cfg, content, schema, model=name, effort=effort, timeout=timeout, page=page, stage=stage)
+    if Budget.hits.get(prov):
+        return None, {}, f"건너뜀 — {Budget.hits[prov]}"
+    data, usage, err = call_cli(cfg, prov, content, schema, model=name, effort=effort, timeout=timeout,
+                                page=page, stage=stage)
+    if err and _is_limit_error(err):
+        Budget.stop(prov, err)
+    return data, usage, err
+
+
 def call_claude(cfg: Config, content: list[dict[str, Any]], schema: dict[str, Any], *, model: str = "",
                 effort: str = "", timeout: int = 300, page: str = "", stage: str = STAGE
                 ) -> tuple[dict[str, Any] | None, dict[str, Any], str]:
     """claude -p 한 번(도구 없이 한 턴, 이미지는 content 에 바로 싣는다). (JSON 답, 토큰·비용, 오류 문구).
 
-    토큰·비용은 TOKENS 에, 구독 사용률은 LIMITS 에 기록한다. 검수와 표지(cover.py)가 함께 쓴다.
-    review.backend=ollama 면 같은 내용을 로컬 모델에 보낸다(model 인자는 무시하고 review.local_model)."""
-    if cfg.review.backend == "ollama":
-        return _call_ollama(cfg, content, schema, timeout=timeout, page=page, stage=stage)
-    if Budget.hit:
-        return None, {}, f"건너뜀 — {Budget.hit}"
+    토큰·비용은 TOKENS 에, 구독 사용률은 LIMITS 에 기록한다. 단계마다 직접 부르지 말고 call_model 을 쓴다."""
+    if Budget.hits.get("claude"):
+        return None, {}, f"건너뜀 — {Budget.hits['claude']}"
     msg = {"type": "user", "message": {"role": "user", "content": content}}
     cmd = [shutil.which(cfg.review.command) or cfg.review.command, "-p", "--input-format", "stream-json",
            "--output-format", "stream-json", "--verbose", "--tools", "", "--no-session-persistence",
@@ -496,8 +546,7 @@ def call_claude(cfg: Config, content: list[dict[str, Any]], schema: dict[str, An
     if ev.get("is_error"):
         msg_ = str(ev.get('result') or ev.get('subtype'))[:300]
         if _is_limit_error(msg_):
-            Budget.hit = f"사용 한도에 걸림: {msg_[:120]}"
-            Budget.resets = _resets_from_text(msg_)
+            Budget.stop("claude", msg_)
         return None, usage, f"claude 오류: {msg_}"
     data = ev.get("structured_output")
     if not isinstance(data, dict):
@@ -559,7 +608,7 @@ def _call_ollama(cfg: Config, content: list[dict[str, Any]], schema: dict[str, A
     wall = time.time() - t0
     load = (getattr(resp, "load_duration", 0) or 0) / 1e9
     secs = max(0.0, wall - load)
-    usage = {"model": model, "input": int(getattr(resp, "prompt_eval_count", 0) or 0), "cache_write": 0,
+    usage = {"backend": "ollama", "model": model, "input": int(getattr(resp, "prompt_eval_count", 0) or 0), "cache_write": 0,
              "cache_read": 0, "output": int(getattr(resp, "eval_count", 0) or 0), "thinking": 0, "cost_usd": None,
              "seconds": round(secs, 1), "load_seconds": round(load, 1), "turns": 1,
              "done_reason": getattr(resp, "done_reason", "")}
@@ -592,14 +641,14 @@ def review_page(cfg: Config, page: Page, original: Path, rendered: Path) -> Revi
     text = _PROMPT.format(target=cfg.translate.target_lang, pairs=json.dumps(pairs, ensure_ascii=False),
                           extra_part=extra_part)
     schema = _SCHEMA
-    if rc.polish and rc.backend == "claude":
+    if rc.polish and provider(cfg) != "ollama":
         text += "\n" + _SPEAKERS_PART
         schema = {**_SCHEMA, "properties": {**_SCHEMA["properties"], "speakers": _SPEAKERS_SCHEMA}}
     content = [_image_block(orig_img, rc.image_long_side), _image_block(rendered, rc.image_long_side)]
     if extra_part:
         content.append(_image_block(boxes_image(orig_img, page), rc.image_long_side))
     content.append({"type": "text", "text": text})
-    data, usage, err = call_claude(cfg, content, schema, model=rc.model, effort=rc.effort, timeout=rc.timeout,
+    data, usage, err = call_model(cfg, content, schema, model=rc.model, effort=rc.effort, timeout=rc.timeout,
                                    page=Path(page.source).name, stage=STAGE)
     if err:
         return ReviewResult(error=err, usage=usage)
@@ -742,6 +791,8 @@ def usage_line(u: dict[str, Any], label: str = "Claude 검수") -> str:
     """'Claude 검수(sonnet) 입력 10,585(캐시 쓰기 10,583·읽기 0) · 출력 3,693(생각 2,105) · $0.079 · 29s'"""
     if not u:
         return ""
+    if u.get("backend") in NAMES:                    # 단계 이름은 'Claude …' 로 정해져 있어 실제로 부른 곳으로 바꿔 보여 준다
+        label = label.replace("Claude", NAMES[u["backend"]], 1)
     total_in = u["input"] + u["cache_write"] + u["cache_read"]
     cost = f" · ${u['cost_usd']:.3f}" if u.get("cost_usd") is not None else ""
     return (f"{label}({u['model']}) 입력 {total_in:,}(캐시 쓰기 {u['cache_write']:,}·읽기 {u['cache_read']:,})"

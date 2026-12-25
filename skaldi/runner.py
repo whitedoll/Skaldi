@@ -288,17 +288,28 @@ def estimate_spec(spec: dict[str, Any]) -> dict[str, Any]:
     hist = load()
     review_usd, letter_usd, basis = per_page(cfg, hist)
     front = 2 if spec.get("skip_front", True) else 0          # 앞장(표지·속표지)은 검수하지 않는다(대략 2장)
+    from .providers import NAMES, provider
+
+    who = provider(cfg)
     review_pages = sum(max(0, n - front) for n in pages) if spec.get("review") else 0
-    usd = review_pages * (review_usd + letter_usd) + (per_cover(cfg, hist) * len(targets) if spec.get("cover") else 0)
+    claude_pages = review_pages if who == "claude" else 0     # 금액은 Claude 가 맡은 단계만 어림할 수 있다
+    claude_cover = spec.get("cover") and provider(cfg, cfg.cover.model) == "claude"
+    usd = claude_pages * (review_usd + letter_usd) + (per_cover(cfg, hist) * len(targets) if claude_cover else 0)
     upp, upp_basis = usd_per_pct(cfg.review.usd_per_pct, hist)
     pct = usd / upp if upp else 0.0
     cap = max(1.0, cfg.review.max_usage_pct or 100)
     windows = int(pct // cap) + 1 if pct > 0 else 0
     out.update(usd=usd, pct=pct, windows=windows, basis=f"장당 {basis}·사용률 {upp_basis}")
+    if review_pages and who != "claude" and not usd:
+        out["text"] = (f"{len(targets)}개 입력 · {sum(pages)}장 (검수 {review_pages}장) · {NAMES[who]} 가 검수 — "
+                       "사용량을 미리 어림할 수 없습니다(Claude 사용량 없음)")
+        return out
     text = (f"{len(targets)}개 입력 · {sum(pages)}장 (검수 {review_pages}장) · 예상 약 ${usd:.2f}(API 정가) "
             f"≈ 5시간 사용률 {pct:.0f}%p")
     if windows > 1:
         text += f" → 5시간 창 약 {windows}개 필요(사이사이 한도 대기, 최소 {(windows - 1) * 5}시간 더)"
+    if review_pages and who != "claude":
+        text += f" · 표지만(검수는 {NAMES[who]}, 어림 불가)"
     text += f"  [근거: 장당 ${review_usd + letter_usd:.3f} ({basis}), 1%p=${upp:.2f} ({upp_basis})]"
     last = last_limits(hist)
     if last and last.get("five_hour") is not None:

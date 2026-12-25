@@ -626,7 +626,9 @@ def build() -> gr.Blocks:
                                        info="첫 장의 일본어 제목 로고를 지우고 Claude 가 SVG 로 그린 한글 로고를 얹는다. "
                                             "sonnet 으로 약 $0.12(API 정가 기준)")
                 review_dd = gr.Dropdown(REVIEW_MODELS if _rm in REVIEW_MODELS else REVIEW_MODELS + [_rm], value=_rm,
-                                        label="검수 모델", info="sonnet 이 싸고 빠르다. opus 는 약 2배 비용")
+                                        label="검수 모델", allow_custom_value=True,
+                                        info="sonnet 이 싸고 빠르다. opus 는 약 2배 비용. 다른 CLI 는 직접 적는다: "
+                                             "codex:gpt-5.6-luna, agy:gemini-4-neon-medium (그 회사로 페이지가 전송된다)")
             with gr.Row():
                 wait_cb = gr.Checkbox(label="한도에 걸리면 풀릴 때까지 기다렸다 이어서", value=True,
                                       info="Claude 5시간·주간 한도가 차면 로컬 단계(탐지·번역·그리기)는 끝까지 해 두고, "

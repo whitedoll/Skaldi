@@ -211,7 +211,10 @@ class ReviewCfg(BaseModel):
     """Claude CLI(claude -p)로 장마다 번역·깔끔함을 검수한다(review.py). 구독 사용량(또는 API 요금)을 쓴다."""
     enabled: bool = False
     command: str = "claude"             # claude CLI 실행 파일
-    model: str = "sonnet"               # sonnet | opus | haiku 또는 전체 모델 이름. test 011쪽: sonnet $0.08·30초,
+    codex_command: str = "codex"        # OpenAI Codex CLI 실행 파일(model 이 codex:… 일 때)
+    agy_command: str = "agy"            # Google Antigravity CLI 실행 파일(model 이 agy:… 일 때)
+    model: str = "sonnet"               # sonnet | opus | haiku 또는 전체 모델 이름. 다른 CLI 는 앞에 이름을 붙인다:
+                                        # codex:gpt-5.6-luna, agy:gemini-4-neon-medium, ollama:모델(providers.py). test 011쪽: sonnet $0.08·30초,
                                         # opus 는 약 2배 비용에 조금 더 꼼꼼했다
     effort: str = ""                    # low | medium | high. 빈 값이면 CLI 기본. 낮추면 생각 토큰이 줄어 싸고 빠르다
     apply_fixes: bool = True            # 고친 번역을 반영해 다시 그린다. false 면 JSON(review)·로그에만 남긴다
