@@ -197,13 +197,21 @@ def untangle(pos: list[list[float]], us: list[str], box: list[int]) -> list[list
     return out
 
 
+def top_down(pos: list[list[float]]) -> list[list[float]]:
+    """세로로 쌓으면서 첫 글자를 맨 아래에 둔 답은 자리를 위아래로 뒤집는다('간다아' 가 '아다간' 으로 그려졌다).
+    크기·기울기는 글자를 따라간다. 옆으로 흐르며 올라가는 가로 글(dx 가 dy 이상)은 그대로 둔다."""
+    if len(pos) < 2 or not all(b[1] < a[1] and abs(b[0] - a[0]) < a[1] - b[1] for a, b in zip(pos, pos[1:])):
+        return pos
+    return [[x, y, s, r] for (x, y, _, _), (_, _, s, r) in zip(reversed(pos), pos)]
+
+
 def region_svg(d: dict[str, Any], us: list[str], ans: dict[str, Any], outline: str,
                look: tuple[float, float, float, float] | None = None) -> str:
     """영역 하나의 <text> 들. 테두리는 모든 글자 채움 아래에 먼저 깐다. look(source_look)이 있으면 굵기·줄 방향·글자 기울기를 원문에 맞춘다."""
     plain = d["style"] == "plain"
     pos = [[float(x), float(y), max(8.0, float(s)), 0.0 if plain else max(-25.0, min(25.0, float(r)))]
            for x, y, s, r in ans["pos"]]
-    pos = straighten(untangle(pos, us, d["box"]), d["box"], look[1] if look else 0.0)
+    pos = straighten(untangle(top_down(pos), us, d["box"]), d["box"], look[1] if look else 0.0)
     pos = stack(pos, us, d["box"]) or fit_box(pos, us, d["box"])
     if look and not plain:                                # 글자마다의 흔들림은 조금만 남긴다(방향이 뒤집히지 않게)
         mean = sum(p[3] for p in pos) / len(pos)
@@ -355,6 +363,7 @@ def mark(cfg: Config, page: Page, original: Image.Image) -> int:
             r.render, r.erase, r.lettering, r.color_fix, r.outline_fix = False, "none", None, None, None
             continue
         n += 1
+        r.style = "hand"                      # 예전 실행의 획 굵기 점검이 인쇄체로 되돌려 놓은 것도 손글씨로
         if r.lettering:
             continue
         look = r.model_copy(deep=True)
@@ -363,7 +372,7 @@ def mark(cfg: Config, page: Page, original: Image.Image) -> int:
         except Exception:  # noqa: BLE001  색을 못 재면 검은 글자로 그린다
             pass
         r.color_fix, r.outline_fix = _extra_colors(arr, r.box, look.text_rgb, look.outline_rgb)
-        r.render, r.erase, r.lettering, r.style = True, "none", "svg", "hand"
+        r.render, r.erase, r.lettering = True, "none", "svg"
     return n
 
 

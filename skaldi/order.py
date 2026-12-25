@@ -470,7 +470,7 @@ def pixel_style_check(gray: np.ndarray, page: Page, threshold: float = 0.37, pag
     명조(mincho)는 한 페이지에 혼자만 명조이고 나머지 말풍선이 모두 인쇄체일 때만 같은 기준으로 되돌린다
     (04_02_1 'そうでしたっけ…？記憶が曖昧…' 를 모델이 명조라 해 한 말풍선만 명조로 그려짐).
     인쇄체로 되돌릴 때는 같은 페이지 긴 대사들이 가장 많이 쓰는 계열을 따른다."""
-    drawn = [r for r in page.regions if r.render]
+    drawn = [r for r in page.regions if r.render and not r.lettering]     # 손글씨로 그릴 효과음은 되돌리지 않는다
     long_styles = [r.style for r in drawn if r.style != "hand" and len(_SFX_STRIP.sub("", r.text_ja)) > 3]
     typeset = max(set(long_styles), key=long_styles.count) if long_styles else "gothic"
     bubbles = [r for r in drawn if r.kind == "bubble_text"]
