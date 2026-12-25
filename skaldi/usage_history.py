@@ -34,6 +34,8 @@ MODEL_FACTOR = {"sonnet": 1.0, "opus": 2.0, "haiku": 0.35}
 
 STAGE_REVIEW, STAGE_LETTER, STAGE_COVER, STAGE_FRONT = "Claude 검수", "Claude 식자", "Claude 표지", "Claude 앞장"
 STAGE_POLISH = "Claude 대사 다듬기"
+STAGE_TEXT, STAGE_CROP = "Claude 글자 검수", "Claude 조각 확인"
+BASE_TEXT = 0.02                    # 글자만 보내는 검수의 장당 금액(기록이 없을 때). 실측이 쌓이면 쓰이지 않는다
 
 
 def _factor(model: str) -> float:
@@ -56,7 +58,8 @@ def load(path: Path = HISTORY) -> list[dict[str, Any]]:
     return out
 
 
-def record(cfg, rows, limits: list[dict[str, Any]], job: str = "", path: Path = HISTORY) -> dict[str, Any] | None:
+def record(cfg, rows, limits: list[dict[str, Any]], job: str = "", path: Path = HISTORY,
+           text_pages: int = 0) -> dict[str, Any] | None:
     """이번 작업의 Claude 호출(TokenRow 목록)과 사용률 기록(review.LIMITS)을 한 줄로 남긴다. 호출이 없으면 남기지 않는다."""
     rows = [r for r in rows if r.backend == "claude" and (r.cost_usd or 0) > 0]
     if not rows:
@@ -79,6 +82,7 @@ def record(cfg, rows, limits: list[dict[str, Any]], job: str = "", path: Path = 
         "letter_usd": letter_usd, "letter_pages": letter_pages,
         "letter_backend": cfg.review.letter_backend, "polish_usd": stage(STAGE_POLISH)[0],
         "cover_usd": cover_usd, "covers": covers, "front_usd": front_usd,
+        "text_usd": round(stage(STAGE_TEXT)[0] + stage(STAGE_CROP)[0], 4), "text_pages": text_pages,
         "total_usd": round(sum(r.cost_usd or 0 for r in rows), 4),
     }
     pts = [d for d in limits if d.get("five_hour") is not None and "cost" in d]
@@ -108,6 +112,14 @@ def per_page(cfg, hist: list[dict[str, Any]] | None = None) -> tuple[float, floa
     rc = cfg.review
     model, rounds = rc.model or "sonnet", max(1, rc.letter_rounds)
     f = _factor(model)
+
+    from .providers import sends_page
+    if not sends_page(cfg):                          # 글자만 보내는 검수는 따로 센다. 손글씨는 로컬만 그린다
+        tx = _recent(hist, lambda h: h.get("model") == model and h.get("text_pages", 0) > 0)
+        n = sum(h["text_pages"] for h in tx)
+        text, why = ((sum(h["text_usd"] for h in tx) / n, f"글자만 실측 {n}장") if n >= MIN_PAGES
+                     else (BASE_TEXT * f, "글자만 기본값"))
+        return text + (BASE_POLISH * f if rc.polish else 0), 0.0, why
 
     rv = _recent(hist, lambda h: h.get("model") == model and h.get("review_pages", 0) > 0)
     rv_pages = sum(h["review_pages"] for h in rv)

@@ -11,7 +11,7 @@
 부르고 세션을 남기지 않는다(agy 는 끄는 옵션이 없어 대화 기록이 agy 쪽에 남는다). 프롬프트는 표준 입력으로 넘긴다 —
 Windows 명령줄은 32,767자까지라 한 권 대사나 SVG 가 들어간 글은 인자로 넘길 수 없다.
 
-고른 회사로 만화 페이지 그림이 전송된다."""
+고른 회사로 대사가 전송된다. 페이지 그림은 review.send 가 허락할 때만 보낸다(sends_page)."""
 from __future__ import annotations
 
 import base64
@@ -45,6 +45,14 @@ def provider(cfg: Config, model: str | None = None) -> str:
     if cfg.review.backend == "ollama":
         return "ollama"
     return split_model(cfg.review.model if model is None else model)[0]
+
+
+def sends_page(cfg: Config, model: str | None = None) -> bool:
+    """이 모델(기본은 review.model)에 페이지 그림을 보내도 되는가(review.send). 아니면 글자와 의심되는 글자 조각만 보낸다."""
+    prov = provider(cfg, model)
+    if prov == "ollama" or cfg.review.send == "page":
+        return True
+    return cfg.review.send == "auto" and prov == "claude"
 
 
 def command(cfg: Config, prov: str) -> str:

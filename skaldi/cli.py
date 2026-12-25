@@ -122,6 +122,9 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--review-model", default=None,
                     help="검수에 쓸 모델. Claude 는 sonnet | opus | haiku, 다른 CLI 는 codex:gpt-5.6-luna · "
                          "agy:gemini-4-neon-medium · ollama:모델 처럼 앞말을 붙인다. 주지 않으면 review.model")
+    ap.add_argument("--review-send", choices=["auto", "text", "page"], default=None,
+                    help="검수에 보내는 것. text: 글자만(판독이 의심되는 곳만 글자 조각), page: 페이지 그림도, "
+                         "auto: Claude 는 page·Codex 와 Antigravity 는 text. 주지 않으면 review.send")
     ap.add_argument("--cover-model", default=None,
                     help="표지 제목을 다시 그릴 모델(--review-model 과 같은 꼴). 주지 않으면 cover.model")
     ap.add_argument("--export-only", action="store_true",
@@ -141,6 +144,8 @@ def main(argv: list[str] | None = None) -> int:
         cfg.review.enabled = args.review
     if args.review_model:
         cfg.review.model = args.review_model
+    if args.review_send:
+        cfg.review.send = args.review_send
     if args.cover_model:
         cfg.cover.model = args.cover_model
     if args.sfx is not None:

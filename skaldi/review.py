@@ -34,7 +34,7 @@ from .config import Config
 from .llm import TOKENS, extract_json
 from .normalize import normalize_ko
 from .page import Page
-from .providers import NAMES, call_cli, command, provider, split_model
+from .providers import NAMES, call_cli, command, provider, sends_page, split_model
 
 STAGE = "Claude 검수"
 
@@ -465,11 +465,14 @@ def _result_event(stdout: str) -> dict[str, Any] | None:
 
 
 def call_model(cfg: Config, content: list[dict[str, Any]], schema: dict[str, Any], *, model: str = "",
-               effort: str = "", timeout: int = 300, page: str = "", stage: str = STAGE
+               effort: str = "", timeout: int = 300, page: str = "", stage: str = STAGE, crops: bool = False
                ) -> tuple[dict[str, Any] | None, dict[str, Any], str]:
     """모델 이름 앞말(codex: · agy: · ollama:, 없으면 Claude)에 맞는 곳을 부른다. (JSON 답, 토큰·비용, 오류 문구).
-    검수·손글씨·표지·앞장·대사 다듬기가 모두 이 함수를 거친다. content 는 Claude 식 블록 목록이다."""
+    검수·손글씨·표지·앞장·대사 다듬기가 모두 이 함수를 거친다. content 는 Claude 식 블록 목록이다.
+    글자만 보내기로 한 모델에는 그림이 든 요청을 막는다. crops 는 잘라 낸 글자 조각이라는 표시다(review_text.py)."""
     prov, name = provider(cfg, model), split_model(model)[1]
+    if not crops and not sends_page(cfg, model) and any(c.get("type") == "image" for c in content):
+        return None, {}, "글자만 보내기로 해서 그림이 필요한 이 단계는 하지 않음"
     if prov == "ollama":
         if cfg.review.backend != "ollama":           # 'ollama:모델' 로 고른 경우
             cfg = cfg.model_copy(deep=True)
@@ -673,8 +676,11 @@ def apply_review(cfg: Config, page: Page, res: ReviewResult, original: Path | No
         if r is None or not r.render or not new or new == r.text_ko:
             continue
         rec = {"id": r.id, "before": r.text_ko, "after": new, "why": str(f.get("why") or "")}
+        ja = str(f.get("ja") or "").strip()           # 글자 조각을 보고 다시 읽은 원문(review_text.py)
+        if ja and ja != r.text_ja:
+            rec.update(ja_before=r.text_ja, ja=ja)
         if cfg.review.apply_fixes:
-            r.text_ko = new
+            r.text_ko, r.text_ja = new, rec.get("ja", r.text_ja)
         applied.append(rec)
     colored = []
     orig_arr = None

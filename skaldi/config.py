@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 import yaml
 from pydantic import BaseModel, Field, field_validator
@@ -217,6 +217,10 @@ class ReviewCfg(BaseModel):
                                         # codex:gpt-5.6-luna, agy:gemini-4-neon-medium, ollama:모델(providers.py). test 011쪽: sonnet $0.08·30초,
                                         # opus 는 약 2배 비용에 조금 더 꼼꼼했다
     effort: str = ""                    # low | medium | high. 빈 값이면 CLI 기본. 낮추면 생각 토큰이 줄어 싸고 빠르다
+    send: Literal["auto", "text", "page"] = "auto"   # 검수에 무엇을 보내나. text: 글자만, 판독이 의심되는 곳만 글자 조각
+                                        # (review_text.py) | page: 페이지 그림도 | auto: Claude 는 page, 다른 CLI 는 text.
+                                        # 로컬(ollama)은 밖으로 나가지 않으므로 늘 page. GUI '보내는 것', CLI --review-send
+    max_crops: int = 4                  # text 일 때 장마다 그림 조각을 확인하는 곳의 상한(0 이면 조각도 안 보낸다)
     apply_fixes: bool = True            # 고친 번역을 반영해 다시 그린다. false 면 JSON(review)·로그에만 남긴다
     check_colors: bool = True           # 글자·외곽선 색이 원본과 눈에 띄게 다르면 원본 색으로 고친다
     extras: bool = True                 # 효과음·신음 손글씨 변환(GUI '효과음·신음 손글씨 변환', CLI --sfx). 켜면 원본으로 남긴

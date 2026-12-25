@@ -33,8 +33,8 @@ MAX_WAIT = 8 * 24 * 3600    # 이보다 오래 기다려야 하면(주간 한도
 SPEC_KEYS = ["paths_text", "out_root", "config_name", "renderer", "force", "rerender", "debug", "as_zip",
              "skip_front", "free_horizontal", "match_font", "review", "review_model", "vertical_text", "cover",
              "sfx", "letter_rounds", "claude_resume", "wait_limit", "skip_wordless",
-             "letter_local", "polish"]
-# skip_wordless·letter_local·polish 는 맨 뒤에 붙였다. 예전에 저장한 예약(값이 없음)은 기본값 True 로 돈다
+             "letter_local", "polish", "review_send"]
+# skip_wordless·letter_local·polish 는 맨 뒤에 붙였다. 예전에 저장한 예약(값이 없음)은 기본값 True 로 돈다. review_send 는 없으면 설정 파일 값
 
 
 def split_paths(text: str) -> list[str]:
@@ -86,6 +86,8 @@ def build_cmd(spec: dict[str, Any], targets: list[str], resume: bool = False) ->
         flags.append("--claude-wait")
     if review and spec.get("review_model"):
         flags += ["--review-model", spec["review_model"]]
+    if spec.get("review_send"):             # 표지도 이 값을 따르므로 검수를 꺼도 넘긴다
+        flags += ["--review-send", spec["review_send"]]
     cmd += flags
     log = ("$ skaldi " + " ".join(f'"{t}"' for t in targets) + f" --render {spec.get('renderer') or 'pillow'}"
            + (f" --config {config_name}" if config_name != "config.yaml" else "")
@@ -281,6 +283,8 @@ def estimate_spec(spec: dict[str, Any]) -> dict[str, Any]:
         cfg = Config()
     if spec.get("review_model"):
         cfg.review.model = spec["review_model"]
+    if spec.get("review_send"):
+        cfg.review.send = spec["review_send"]
     cfg.review.extras = bool(spec.get("sfx"))
     cfg.review.letter_rounds = max(1, int(spec.get("letter_rounds") or 1))
     cfg.review.letter_backend = "local" if spec.get("letter_local", True) else "claude"
@@ -288,12 +292,12 @@ def estimate_spec(spec: dict[str, Any]) -> dict[str, Any]:
     hist = load()
     review_usd, letter_usd, basis = per_page(cfg, hist)
     front = 2 if spec.get("skip_front", True) else 0          # 앞장(표지·속표지)은 검수하지 않는다(대략 2장)
-    from .providers import NAMES, provider
+    from .providers import NAMES, provider, sends_page
 
     who = provider(cfg)
     review_pages = sum(max(0, n - front) for n in pages) if spec.get("review") else 0
     claude_pages = review_pages if who == "claude" else 0     # 금액은 Claude 가 맡은 단계만 어림할 수 있다
-    claude_cover = spec.get("cover") and provider(cfg, cfg.cover.model) == "claude"
+    claude_cover = spec.get("cover") and provider(cfg, cfg.cover.model) == "claude" and sends_page(cfg, cfg.cover.model)
     usd = claude_pages * (review_usd + letter_usd) + (per_cover(cfg, hist) * len(targets) if claude_cover else 0)
     upp, upp_basis = usd_per_pct(cfg.review.usd_per_pct, hist)
     pct = usd / upp if upp else 0.0

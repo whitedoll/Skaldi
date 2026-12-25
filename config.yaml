@@ -91,6 +91,9 @@ review:                         # Claude CLI(claude -p)로 장마다 번역·깔
   enabled: false
   model: sonnet                 # sonnet(장당 약 $0.08·30초, API 정가 기준) | opus(약 2배) | haiku
                                 # 다른 CLI 는 앞말을 붙인다: codex:gpt-5.6-luna | agy:gemini-4-neon-medium | ollama:모델
+  send: auto                    # 검수에 보내는 것: text(글자만, 의심되는 곳만 글자 조각) | page(페이지 그림도) |
+                                # auto(Claude 는 page, Codex·Antigravity 는 text). CLI --review-send
+  max_crops: 4                  # text 일 때 장마다 글자 조각을 확인하는 곳의 상한 (0 이면 조각도 안 보낸다)
   effort: ""                    # low | medium | high. 빈 값이면 CLI 기본. 낮추면 생각 토큰이 줄어 싸고 빠르다
   apply_fixes: true             # 고친 번역으로 다시 그린다. false 면 JSON(review)과 로그에만 남긴다
   workers: 3                    # 동시에 검수할 장 수 (GPU 를 쓰지 않는다)
