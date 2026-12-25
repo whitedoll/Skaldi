@@ -115,6 +115,9 @@ review:                         # Claude CLI(claude -p)로 장마다 번역·깔
   find_missed: true             # 어느 상자에도 안 든 글자를 Claude 가 찾아 보탠다
   letter_rounds: 1              # 손글씨 SVG 를 그린 뒤 보여 주고 고치게 하는 횟수(1 기본, 2 면 사용량 약 2배. GUI·--letter-rounds)
   letter_backend: local         # 손글씨: local(로컬 모델이 먼저 그리고, 실패하거나 큰 글씨가 있는 장만 Claude) | claude
+                                # local 이면 enabled: false 여도(또는 send: text) extras 를 켠 만큼 로컬 모델만으로 그린다
+  letter_sounds: false          # (검수 없이 로컬만으로 그릴 때) 동작·사물 소리(もにゅ, ズプ)도 번역해 그릴까. false 면 원본을 두고
+                                # 신음·외침·말(おっ, はい)만 그린다. 글자만 보고 옮긴 의성어는 장면과 안 맞을 때가 많다
   letter_local_model: hf.co/unsloth/gemma-4-26B-A4B-it-qat-GGUF:UD-Q4_K_XL   # 손글씨를 놓는 로컬 모델(번역과 같은 것).
                                 # 굵기·줄 방향·기울기는 원문을 재서 맞추므로 모양은 hf.co/unsloth/Qwen3.8-27B-GGUF:UD-Q2_K_XL 와
                                 # 비슷하고 쪽당 8초로 두 배 빠르다(17쪽 비교)

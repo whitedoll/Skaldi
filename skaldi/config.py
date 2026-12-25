@@ -239,6 +239,8 @@ class ReviewCfg(BaseModel):
                                         # 2 면 장마다 Claude 호출이 하나 늘어 사용량이 약 2배(GUI·CLI --letter-rounds)
     letter_backend: str = "local"       # 손글씨를 누가 그리나: local(로컬 모델이 먼저, 실패하거나 큰 글씨가 있는 장만 Claude) | claude
                                         # GUI '손글씨를 로컬 모델로', CLI --letter-local/--no-letter-local
+    letter_sounds: bool = False         # 검수 없이 로컬만으로 그릴 때 동작·사물 소리(もにゅ, ズプ)도 번역할까. false 면 원본을 두고
+                                        # 신음·외침·말만 그린다. 그림을 보는 page 검수에는 쓰이지 않는다(검수가 정한다)
     letter_local_model: str = "hf.co/unsloth/gemma-4-26B-A4B-it-qat-GGUF:UD-Q4_K_XL"   # 굵기·기울기는 원문을 재서 맞춘다. qwen3.8 27B Q2 와 모양이 비슷하고 두 배 빠르다
     letter_local_ctx: int = 8192        # 늘리면 GPU 에 덜 올라가 느려진다
     letter_claude_area: float = 0.02    # 영역 하나가 페이지의 이 비율 이상인 장은 Claude 가 그린다(실측 396장 중 11%). 0 이면 끔

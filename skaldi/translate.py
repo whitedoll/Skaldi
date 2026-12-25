@@ -121,6 +121,33 @@ def _call(client, model: str, system: str, prompt: str, regions: list[Region], f
     return out, {i: k for i, k in kinds.items() if i in free and k in _KIND["enum"]}
 
 
+def _ask_again(cfg: Config, client, model: str, system: str, regions: list[Region],
+               result: dict[int, tuple[str, str]], kinds: dict[int, str], ask_kinds: bool) -> None:
+    """두 판독기가 똑같이 읽은 글을 unclear 라고 했으면 그것만 모아 한 번 더 묻고 result·kinds 를 고친다.
+
+    모델이 가끔 한 쪽을 통째로 unclear 로 답한다(mmchair 1쪽: 11곳 중 8곳. 번역문은 멀쩡했고 다시 물으면 모두 ok).
+    그대로 믿으면 또렷한 대사까지 원본으로 남는다. 다시 물을 때는 앞쪽 대사를 붙이지 않는다: 붙이면 같은 대사를
+    매번 unclear 라 하고 빼면 매번 ok 였다(7쪽, 3번씩). 번역문은 문맥을 보고 옮긴 첫 답을 그대로 쓴다.
+    다시 물어도 unclear 면 받아들인다."""
+    again = [r for r in regions if result.get(r.id, ("", ""))[1] == "unclear"
+             and r.ocr_conf is not None and r.ocr_conf >= cfg.ocr.min_confidence]
+    if not again:
+        return
+    free = [i for i, r in enumerate(again) if r.kind == "free_text"] if ask_kinds else []
+    try:
+        answer, got = _call(client, model, system,
+                            _prompt(again) + (_kinds_prompt(free) if free else ""), again, free)
+    except Exception:  # noqa: BLE001  다시 묻기에 실패하면 첫 답을 쓴다
+        return
+    for i, r in enumerate(again):
+        ko, note = answer.get(i, ("", "unclear"))
+        if note != "unclear" and not looks_refused(r.text_ja, ko):
+            first = result[r.id][0]
+            result[r.id] = (first if first and not looks_refused(r.text_ja, first) else ko, note)
+            if i in got:
+                kinds[r.id] = got[i]
+
+
 def translate_page(cfg: Config, client, page: Page, glossary: dict, ask_kinds: bool = False,
                    memory: StoryMemory | None = None) -> None:
     """ask_kinds: 말풍선 밖 글자의 종류(대사/나레이션/라벨/효과음)도 같은 호출에서 묻는다.
@@ -152,6 +179,7 @@ def translate_page(cfg: Config, client, page: Page, glossary: dict, ask_kinds: b
             page.warnings.append(f"번역 호출 실패 ({model}): {e}")
             continue
         used.append(model)
+        _ask_again(cfg, client, model, system, pending, result, kinds, ask_kinds)
         still: list[Region] = []
         for r in pending:
             ko, note = result.get(r.id, ("", "ok"))
@@ -179,6 +207,7 @@ def translate_page(cfg: Config, client, page: Page, glossary: dict, ask_kinds: b
             elif note == "unclear":
                 r.needs_review = True                 # 원문 불명확: 원본 유지, JSON에서 검토
                 r.render, r.erase = False, "none"
+                page.warnings.append(f"번역 모델이 뜻을 알 수 없다고 해 원본 유지 (id={r.id}): {r.text_ja[:20]}")
             else:
                 r.needs_review = False
         if still and len(models) > 1:

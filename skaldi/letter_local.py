@@ -17,7 +17,7 @@ from PIL import Image
 
 from . import lettering as LT
 from .config import Config
-from .page import Region
+from .page import Page, Region
 
 STAGE = "로컬 식자"
 GROUP = 6                       # 한 번에 보낼 영역 수. 더 많으면 letter_local_ctx 를 넘는다
@@ -283,6 +283,88 @@ def design(cfg: Config, src: Path, original: Image.Image, rs: list[Region], log=
     if moved:
         log(f"  붙거나 겹친 하트 {moved}개를 띄웠습니다")
     return svg, usages, ""
+
+
+def alone(cfg: Config) -> bool:
+    """검수가 손글씨로 그릴 글을 골라 주지 않는 실행인가(검수를 껐거나, 글자만 보내 효과음을 안 본다).
+    이때는 번역 단계의 분류로 mark 가 고르고 로컬 모델만 그린다. Claude 는 부르지 않는다."""
+    from .providers import sends_page
+
+    rc = cfg.review
+    return rc.extras and rc.letter_backend == "local" and not (rc.enabled and sends_page(cfg))
+
+
+def _drawable(page: Page) -> list[Region]:
+    """원본으로 남긴 효과음·신음 가운데 번역문이 있어 손글씨로 그릴 수 있는 것.
+    판독이나 뜻이 미심쩍은 것(needs_review), 기호뿐인 것, 번역문에 일본어가 남은 것, 사람이 정한 것은 뺀다."""
+    from .normalize import leftover_cjk
+
+    return [r for r in page.regions
+            if r.category in ("sfx", "filler") and (not r.render or r.lettering) and not r.needs_review
+            and r.notes != "수동 지정" and re.search(r"\w", r.text_ja) and re.search(r"\w", r.text_ko)
+            and not leftover_cjk(r.text_ko)]
+
+
+_SOUND_SYSTEM = (
+    "일본 만화의 짧은 글자가 무엇인지 가린다. sound = 사물·몸의 움직임·접촉·상태를 나타낸 의성어·의태어"
+    "(ドン, ズプ, もにゅ, ぐちゅ, ビクッ, ドキドキ, スッ, ちゅっ, ごくっ). voice = 그 밖의 모두: 사람이 입으로 하는 "
+    "말·대답·외침·비명·신음(はい, いや, キャッ, イク, うわ, おっ), 뜻이 있는 낱말·설명(生足, セール, イベント). JSON 으로만 답하라."
+)
+
+
+def ask_sounds(cfg: Config, client, pages: list[Page]) -> None:
+    """그릴 수 있는 효과음이 동작·사물 소리인지 입으로 내는 소리·낱말인지 번역 모델에 물어 r.sound 에 적는다.
+
+    효과음 분류에는 신음·대답·낱말(おっ, はい, ノーブラ)이 섞여 있어 규칙만으로는 못 가른다. 정답을 아는 75개에서 71개를 맞혔다."""
+    from .llm import TOKENS
+    from .order import filler_allowed, is_vocal
+
+    todo = []
+    for r in (r for p in pages for r in _drawable(p) if r.sound is None):
+        if r.category == "filler" or filler_allowed(r.text_ja) or is_vocal(r.text_ja):
+            r.sound = False                               # 신음·웃음은 물을 것도 없다
+        else:
+            todo.append(r)
+    model = cfg.llm.gemini_model if cfg.llm.backend == "gemini" else cfg.llm.translate_model
+    for n in range(0, len(todo), 20):
+        part = todo[n:n + 20]
+        keys = [f"id{i}" for i in range(len(part))]
+        schema = {"type": "object", "required": keys,
+                  "properties": {k: {"type": "string", "enum": ["sound", "voice"]} for k in keys}}
+        TOKENS.page = ""
+        with TOKENS.scope(stage="효과음 가리기"):
+            try:
+                got = client.chat_json(model, "\n".join(f"[{i}] {r.text_ja}" for i, r in enumerate(part)), schema=schema,
+                                       system=_SOUND_SYSTEM, num_ctx=8192, num_predict=30 + 15 * len(part))
+            except Exception:  # noqa: BLE001  못 물었으면 원본을 둔다(mark)
+                continue
+        for k, r in zip(keys, part):
+            if got.get(k) in ("sound", "voice"):
+                r.sound = got[k] == "sound"
+
+
+def mark(cfg: Config, page: Page, original: Image.Image) -> int:
+    """그릴 수 있는 효과음·신음을 손글씨로 그리도록 표시하고 그 수를 돌려준다. letter_sounds 가 꺼져 있으면
+    동작·사물 소리는 원본을 둔다(글자만 보고 옮기면 장면과 안 맞는다). 예전에 표시한 것도 다시 정한다."""
+    from .erase import measure_text_style
+    from .review import _extra_colors
+
+    arr, n = np.asarray(original.convert("RGB")), 0
+    for r in _drawable(page):
+        if not cfg.review.letter_sounds and r.sound is not False:
+            r.render, r.erase, r.lettering, r.color_fix, r.outline_fix = False, "none", None, None, None
+            continue
+        n += 1
+        if r.lettering:
+            continue
+        look = r.model_copy(deep=True)
+        try:
+            measure_text_style(arr, look, cfg.render.bold_stroke_ratio)
+        except Exception:  # noqa: BLE001  색을 못 재면 검은 글자로 그린다
+            pass
+        r.color_fix, r.outline_fix = _extra_colors(arr, r.box, look.text_rgb, look.outline_rgb)
+        r.render, r.erase, r.lettering, r.style = True, "none", "svg", "hand"
+    return n
 
 
 def needs_claude(cfg: Config, rs: list[Region], width: int, height: int) -> bool:

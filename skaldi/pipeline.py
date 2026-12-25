@@ -733,7 +733,8 @@ class Pipeline:
         from .review import Budget
 
         # 오류로 끊겨 책 끝 손글씨를 못 했으면 그것도 남긴다. 한도 때문이 아니므로 GUI 가 기다렸다 다시 돌게 하지는 않는다
-        crashed = [src for src, page in self._letters if (page.lettering or {}).get("sig") != LT.signature(LT.items(page))]
+        # (검수를 끄고 돈 손글씨는 Claude 작업이 아니라 남기지 않는다. 다시 그리기(--rerender)를 하면 이어서 그린다)
+        crashed = [src for src, page in self._letters if self.cfg.review.enabled and (page.lettering or {}).get("sig") != LT.signature(LT.items(page))]
         for src in crashed:
             self._mark(src, "letter")
         self._letters = []
@@ -876,12 +877,21 @@ class Pipeline:
                 pages[src] = page
                 if self._memory is not None:
                     self._memory.add(page)
+        from . import letter_local as LL
+
+        alone = self._resume is None and LL.alone(self.cfg)      # 검수 없이 로컬 모델만으로 하는 손글씨
+        if alone and not self.cfg.review.letter_sounds:
+            LL.ask_sounds(self.cfg, self.client, list(pages.values()))
         for i, src in enumerate(images):
             if src not in pages:
                 continue
             emit("page", index=done + i, total=total, name=src.name)
             page, jpath = pages[src], self.json_path(src)
-            apply_label_policy(page, self.cfg, is_cover=self._cover is not None and src == self._cover)
+            # 앞장 판정을 켰는데 여기까지 온 첫 장은 표지가 아니라 본문이다. 라벨도 다른 장처럼 그린다
+            apply_label_policy(page, self.cfg, is_cover=not self.cfg.frontmatter.skip and self._cover is not None
+                               and src == self._cover)
+            if alone and (n := LL.mark(self.cfg, page, Image.open(src))):
+                console.print(f"  {src.name}: 효과음·신음 {n}곳은 로컬 손글씨로 그립니다", style="dim", markup=False)
             # 지우기·렌더링 단계 경고는 이번 실행에서 다시 만들어지므로 옛것을 지운다
             # (안 지우면 --rerender 할 때마다 이미 고친 문제의 경고가 계속 쌓인다)
             page.warnings = [w for w in page.warnings if not w.startswith(
@@ -905,6 +915,8 @@ class Pipeline:
                     self._defer_letters(lt)
             else:
                 self._review_chunk(pages, renderers)
+        if alone:
+            self._defer_letters(list(pages.items()))
 
     def _review_chunk(self, pages: dict[Path, Page], renderers: list[str]) -> None:
         """그린 장들을 Claude CLI 로 검수한다. GPU 를 안 쓰므로 여러 장을 동시에 보내고(review.workers),
@@ -1000,16 +1012,16 @@ class Pipeline:
         """손글씨는 책 끝에서 한꺼번에 그린다(_finish_book)."""
         from . import lettering as LT
 
+        queued = {src for src, _ in self._letters}
         for src, page in pages:
             rs = LT.items(page)
-            if rs and (page.lettering or {}).get("sig") != LT.signature(rs):
+            if src not in queued and rs and (page.lettering or {}).get("sig") != LT.signature(rs):
                 self._letters.append((src, page))
 
     def _finish_book(self, images: list[Path], glossary: dict, renderers: list[str]) -> None:
         """검수를 마친 뒤 한 권 단위로 하는 일. 대사를 먼저 다듬어야 손글씨를 다듬은 글로 한 번만 그린다."""
-        if not self.cfg.review.enabled:
-            return
-        self._polish_book(images, glossary, renderers)
+        if self.cfg.review.enabled:
+            self._polish_book(images, glossary, renderers)
         if self._letters:
             name = self.cfg.render.default if self.cfg.render.default in renderers else renderers[0]
             self._letter_book(self._letters, renderers, name)
@@ -1096,7 +1108,7 @@ class Pipeline:
         from .review import label
 
         rc = self.cfg.review
-        if not sends_page(self.cfg):                  # 글자만 보낼 때는 로컬 모델만 그린다
+        if not rc.enabled or not sends_page(self.cfg):       # 검수를 껐거나 글자만 보낼 때는 로컬 모델만 그린다
             why = LL.ready(self.cfg)
             left = pages if why else self._letter_local(pages, renderers, name)
             if left:
@@ -1142,7 +1154,7 @@ class Pipeline:
                 svg, usages, err = LL.design(self.cfg, src, Image.open(src).convert("RGB"), rs, layout=page.layout,
                                              log=lambda s, n=src.name: console.print(f"  {n} {s}", markup=False))
                 if svg is None:
-                    console.print(f"  [yellow]! {escape(src.name)} 로컬 식자 실패{f" → {label(self.cfg)} 가 그립니다" if sends_page(self.cfg) else ""}: {escape(err)}[/yellow]")
+                    console.print(f"  [yellow]! {escape(src.name)} 로컬 식자 실패{f" → {label(self.cfg)} 가 그립니다" if self.cfg.review.enabled and sends_page(self.cfg) else ""}: {escape(err)}[/yellow]")
                     failed.append((src, page))
                     continue
                 page.lettering = {"svg": svg, "sig": LT.signature(rs), "usage": usages, "by": "local"}

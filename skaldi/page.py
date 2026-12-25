@@ -39,6 +39,7 @@ class Region(BaseModel):
     color_fix: list[int] | None = None        # Claude 검수가 원본을 보고 정한 글자 색. 있으면 측정값보다 우선
     outline_fix: list[int] | None = None      # 같은 검수의 외곽선 색(없으면 글자 색의 반대 밝기)
     lettering: str | None = None              # 'svg' 면 Pillow 대신 Claude 가 SVG 로 그린다(손글씨 외침·효과음, lettering.py)
+    sound: bool | None = None                 # 효과음 분류 가운데 동작·사물 소리(もにゅ, ズプ)인가. None 이면 아직 안 물었다(letter_local.ask_sounds)
     needs_review: bool = False                # 원문이 불명확하거나 번역 모델이 뜻을 못 잡음 → 원본 유지
     body_box: list[int] | None = None         # 말풍선 안쪽에 실제로 글자가 들어가는 사각형 (픽셀 측정값)
     target_box: list[int] | None = None       # 글자를 넣을 영역 (말풍선 넓히기 등으로 조정된 값)
