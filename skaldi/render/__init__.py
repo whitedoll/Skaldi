@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from ..config import Config
 
-RENDERERS = ("pillow", "anytext", "qwen")
+RENDERERS = ("pillow", "anytext")
 
 
 def make_renderer(name: str, cfg: Config):
@@ -15,10 +15,6 @@ def make_renderer(name: str, cfg: Config):
         from .anytext_renderer import AnyTextRenderer
 
         return AnyTextRenderer(cfg)
-    if name == "qwen":
-        from .qwen_comfy_renderer import QwenComfyRenderer
-
-        return QwenComfyRenderer(cfg)
     raise ValueError(f"알 수 없는 렌더러: {name}")
 
 

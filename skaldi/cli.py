@@ -2,7 +2,7 @@
 
 사용 예) 이 프로젝트는 패키지로 설치하지 않으므로 'uv run python -m skaldi' 로 부른다
   uv run python -m skaldi samples                       # 기본 렌더러(config: render.default)
-  uv run python -m skaldi samples --render both         # pillow + anytext + qwen + 비교 이미지
+  uv run python -m skaldi samples --render both         # pillow + anytext + 비교 이미지
   uv run python -m skaldi samples --rerender            # JSON만 읽어 다시 그림
   uv run python -m skaldi samples --force               # JSON이 있어도 다시 분석
   uv run python -m skaldi samples --files 08.webp       # 특정 파일만
@@ -64,7 +64,7 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--out-root", type=Path, default=None,
                     help="결과를 담을 상위 폴더 (기본: config 의 paths.output). "
                          "입력마다 그 안에 <입력이름><접미사> 폴더를 만든다")
-    ap.add_argument("--render", default=None, help="pillow | anytext | qwen | both | 쉼표 구분 목록")
+    ap.add_argument("--render", default=None, help="pillow | anytext | both | 쉼표 구분 목록")
     ap.add_argument("--rerender", action="store_true",
                     help="모델을 돌리지 않고 JSON으로 다시 그림 (--debug 로 남겨 둔 작업 폴더가 있어야 한다)")
     ap.add_argument("--force", action="store_true", help="JSON이 있어도 다시 분석")

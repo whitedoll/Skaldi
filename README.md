@@ -14,7 +14,7 @@
 | | 내용 |
 |---|---|
 | 그래픽카드 | NVIDIA, VRAM 12GB 이상 권장 (RTX 3080 Ti 12GB에서 개발·실측) |
-| 저장 공간 | 약 15GB (번역 모델 11GB + 나머지 모델 1.5GB + 파이썬 패키지). Qwen 렌더러까지 쓰면 +25GB |
+| 저장 공간 | 약 15GB (번역 모델 11GB + 나머지 모델 1.5GB + 파이썬 패키지) |
 | [Ollama](https://ollama.com/download) | 번역·분류용. 설치 후 실행 중이어야 한다 |
 | 윈도우 | 아래 설치 스크립트는 Windows PowerShell 기준. macOS·Linux는 [수동 설치](#수동-설치) 참고 |
 
@@ -40,7 +40,6 @@ powershell -ExecutionPolicy Bypass -File scripts\setup.ps1
 powershell -ExecutionPolicy Bypass -File scripts\setup.ps1 -SkipOllama   # 번역 모델은 나중에
 powershell -ExecutionPolicy Bypass -File scripts\setup.ps1 -Gemini       # Gemini 번역 백엔드도 설치
 powershell -ExecutionPolicy Bypass -File scripts\setup.ps1 -Anytext      # AnyText 렌더러(비교용)까지
-powershell -ExecutionPolicy Bypass -File scripts\setup.ps1 -ComfyUI      # Qwen 렌더러용 ComfyUI(+25GB)
 ```
 
 설치가 끝난 뒤 환경만 다시 점검하려면:
@@ -58,7 +57,6 @@ uv sync --extra gemini --extra anytext         # 선택 기능까지
 ollama pull hf.co/unsloth/gemma-4-26B-A4B-it-GGUF:UD-Q2_K_XL   # 번역·분류 모델
 uv run python scripts/download_models.py       # 탐지·OCR·분할·LaMa·글꼴
 uv run python scripts/download_models.py --anytext   # AnyText 가중치까지 (약 2GB)
-uv run python scripts/install_comfyui.py       # Qwen 렌더러용 ComfyUI (약 25GB)
 uv run python scripts/setup_check.py           # 점검
 ```
 
@@ -110,7 +108,7 @@ uv run python -m skaldi a.zip b.zip      # 여러 개를 한 번에 (모델은 �
 | `--claude-max-usage P` | Claude 5시간·주간 사용률이 P% 를 넘을 것 같으면 시작하지 않거나 그 자리에서 멈춘다(기본 90, 0 이면 끔) |
 | `--cover` | 표지(첫 장)의 일본어 제목 로고를 지우고 Claude CLI 가 SVG 로 그린 한글 로고를 얹는다(아래 'Claude 표지') |
 | `--vertical-text` / `--no-vertical-text` | 번역문 세로쓰기를 허용할지. 기본 `config.yaml` 은 허용하지 않아 모두 가로로 쓴다 |
-| `--render both` | pillow·anytext·qwen 전부 그리고 비교 이미지까지 |
+| `--render both` | pillow·anytext 둘 다 그리고 비교 이미지까지 |
 | `--debug` | 작업 폴더(src·json·clean)를 남기고, 상자·글자 자리를 겹쳐 그린 그림을 `debug/` 에. 장마다 LLM 토큰 수를 찍고 호출별 기록을 `tokens.csv` 로 남긴다 |
 
 전체 목록은 `uv run python -m skaldi --help`.
@@ -292,6 +290,6 @@ uv run python -m skaldi "book.zip" --config config_book.yaml
 
 - 개인용 도구다. 번역 결과를 배포할 생각이라면 원저작물의 권리를 먼저 확인할 것.
 - Gemini 백엔드(`--backend gemini`)는 번역 전용이다. 무료 등급은 입력이 구글 제품 개선에 쓰이고, 성인물 입력은 약관 위반이다.
-- 생성 렌더러(AnyText, Qwen)는 글자 정확도가 Pillow보다 낮다. 비교용으로 둔 것이다. Qwen은 말풍선 하나에 약 1분(`qwen.crop_size` 768 기준, 1024면 약 8분) 걸리고 첫 실행에 ComfyUI 기동·모델 적재로 2~3분이 더 붙는다.
+- 생성 렌더러(AnyText)는 글자 정확도가 Pillow보다 낮다. 비교용으로 둔 것이다.
 - 분할 모델(koharu)은 Manga109로 학습된 학술·비상업 용도 모델이다.
 - 지우기 모델 `lama_large` 가중치(dreMaz/AnimeMangaInpainting)는 MIT, 그 바탕인 LaMa 와 `skaldi/lama.py` 의 신경망 구조는 Apache-2.0 이다. 자세한 고지는 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).

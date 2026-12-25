@@ -578,7 +578,7 @@ def build() -> gr.Blocks:
             with gr.Row():
                 cfg_dd = gr.Dropdown(list_configs(), value="config.yaml", label="설정 파일",
                                      info="작품별 식자 설정(글꼴·크기·줄간격)")
-                renderer = gr.Dropdown(["pillow", "both", "pillow,anytext", "pillow,qwen"], value="pillow", label="렌더러")
+                renderer = gr.Dropdown(["pillow", "both", "pillow,anytext"], value="pillow", label="렌더러")
                 force = gr.Checkbox(label="JSON이 있어도 다시 분석 (--force)")
                 rerender = gr.Checkbox(label="JSON만으로 다시 그리기 (--rerender)",
                                        info="디버그를 켜고 돌려 둔 작업 폴더(<이름>_ko/json)가 있어야 한다")
@@ -697,7 +697,7 @@ def build() -> gr.Blocks:
             with gr.Row():
                 page_dd = gr.Dropdown(choices=list_pages(), label="페이지 (저장 폴더 기준)", scale=4)
                 refresh = gr.Button("목록 새로고침", scale=1)
-                rend_dd = gr.Dropdown(["pillow", "anytext", "qwen"], value="pillow", label="렌더러", scale=1)
+                rend_dd = gr.Dropdown(["pillow", "anytext"], value="pillow", label="렌더러", scale=1)
             out_note = gr.Markdown(f"<sub>보는 중: {DEFAULT_OUT}</sub>")
             with gr.Row():
                 orig_img = gr.Image(label="원본", type="pil", height=700)

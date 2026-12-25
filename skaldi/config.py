@@ -202,22 +202,6 @@ class AnyTextCfg(BaseModel):
     crop_size: int = 512
 
 
-class QwenCfg(BaseModel):
-    comfyui_dir: Path = Path("C:/ComfyUI")
-    url: str = "http://127.0.0.1:8188"
-    autostart: bool = True
-    lightning_lora: bool = True
-    steps: int = 4
-    crop_size: int = 1024
-    timeout_sec: int = 900
-    extra_args: list[str] = Field(default_factory=list)   # ComfyUI 자동 실행 시 추가 인자
-    unet_file: str = ""            # models/unet 또는 diffusion_models 안의 파일명 (설치 스크립트가 채움)
-    clip_file: str = ""
-    vae_file: str = ""
-    lora_file: str = ""
-    clip_device: str = "cpu"       # 텍스트 인코더 위치: cpu 면 VRAM을 확산 모델에 몰아준다
-
-
 class ReviewCfg(BaseModel):
     """Claude CLI(claude -p)로 장마다 번역·깔끔함을 검수한다(review.py). 구독 사용량(또는 API 요금)을 쓴다."""
     enabled: bool = False
@@ -301,7 +285,6 @@ class Config(BaseModel):
     review: ReviewCfg = ReviewCfg()
     cover: CoverCfg = CoverCfg()
     anytext: AnyTextCfg = AnyTextCfg()
-    qwen: QwenCfg = QwenCfg()
 
     def set_free_horizontal(self, on: bool) -> None:
         """말풍선 밖 긴 세로 글 가로쓰기를 켜고 끈다(GUI 체크박스·CLI --free-horizontal).

@@ -140,7 +140,7 @@ erase:
                                 # | lama(띠까지 지움 — free_vertical: horizontal 일 때만 쓰인다)
 
 render:
-  default: pillow               # pillow | anytext | qwen | both
+  default: pillow               # pillow | anytext | both
   font_ratio: 0.018             # 기준 폰트 크기 = 페이지 높이 × 비율
   min_font_ratio: 0.011         # 최소 폰트 크기 비율
   line_spacing: 1.15
@@ -213,18 +213,3 @@ anytext:
   controlnet_repo: tolgacangoz/anytext-controlnet
   steps: 20
   crop_size: 512
-
-qwen:
-  comfyui_dir: C:/ComfyUI
-  url: http://127.0.0.1:8188
-  autostart: true
-  lightning_lora: true
-  steps: 4                      # lightning_lora가 false면 40
-  crop_size: 768                # 클수록 느리다 (12GB VRAM에서 768 기준 말풍선당 약 5~8분)
-  timeout_sec: 900
-  extra_args: ["--reserve-vram", "0.6"]   # 자동 실행 인자
-  clip_device: cpu              # 텍스트 인코더를 CPU(RAM)에 두어 확산 모델이 VRAM에 남게 한다
-  unet_file: qwen-image-edit-2511-Q4_0.gguf                        # ComfyUI/models/unet
-  clip_file: qwen_2.5_vl_7b_fp8_scaled.safetensors                 # models/text_encoders
-  vae_file: qwen_image_vae.safetensors                             # models/vae
-  lora_file: Qwen-Image-Edit-2511-Lightning-4steps-V1.0-bf16.safetensors  # models/loras

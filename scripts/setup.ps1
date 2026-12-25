@@ -3,7 +3,6 @@
 #   powershell -ExecutionPolicy Bypass -File scripts\setup.ps1
 #   powershell -ExecutionPolicy Bypass -File scripts\setup.ps1 -Anytext -Gemini
 #   powershell -ExecutionPolicy Bypass -File scripts\setup.ps1 -SkipOllama   # 번역 모델은 나중에
-#   powershell -ExecutionPolicy Bypass -File scripts\setup.ps1 -ComfyUI      # Qwen 렌더러까지(약 25GB)
 #
 # 하는 일: uv 확인 → 파이썬 환경 설치 → Ollama 모델 받기 → 로컬 모델·폰트 받기 → 동작 점검
 
@@ -11,7 +10,6 @@
 param(
     [switch]$Anytext,       # AnyText 렌더러 (비교용 생성 렌더러, 가중치 약 2GB)
     [switch]$Gemini,        # Gemini 번역 백엔드 패키지
-    [switch]$ComfyUI,       # Qwen 렌더러용 ComfyUI + 모델 (약 25GB)
     [switch]$SkipOllama,    # Ollama 모델 내려받기 건너뛰기
     [switch]$SkipModels     # 탐지·OCR·분할·LaMa 모델 미리 받기 건너뛰기
 )
@@ -77,14 +75,7 @@ if (-not $SkipModels) {
     if ($LASTEXITCODE -ne 0) { Warn "모델 내려받기 실패 — 처음 실행할 때 자동으로 다시 받습니다" }
 }
 
-# ---- 5. ComfyUI (선택) ---------------------------------------------------
-if ($ComfyUI) {
-    Step "ComfyUI + Qwen 모델 (약 25GB)"
-    & uv run python scripts/install_comfyui.py
-    if ($LASTEXITCODE -ne 0) { Warn "ComfyUI 설치 실패" }
-}
-
-# ---- 6. 점검 -------------------------------------------------------------
+# ---- 5. 점검 -------------------------------------------------------------
 Step "점검"
 & uv run python scripts/setup_check.py
 

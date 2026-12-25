@@ -1462,7 +1462,6 @@ version = "0.1.0"
 source = { virtual = "." }
 dependencies = [
     { name = "accelerate" },
-    { name = "httpx" },
     { name = "huggingface-hub" },
     { name = "numpy" },
     { name = "ollama" },
@@ -1499,7 +1498,6 @@ requires-dist = [
     { name = "accelerate", specifier = ">=1.0" },
     { name = "diffusers", marker = "extra == 'anytext'", specifier = ">=0.37" },
     { name = "google-genai", marker = "extra == 'gemini'", specifier = ">=1.0" },
-    { name = "httpx", specifier = ">=0.27" },
     { name = "huggingface-hub", specifier = ">=0.30" },
     { name = "numpy", specifier = ">=2" },
     { name = "ollama", specifier = ">=0.6" },

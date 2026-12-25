@@ -55,7 +55,7 @@ class AnyTextRenderer:
         try:
             return self._render_all(pipe, clean, page)
         finally:
-            # 다른 렌더러(Qwen/ComfyUI)가 VRAM을 쓸 수 있게 내려 둔다
+            # 다른 모델이 VRAM을 쓸 수 있게 내려 둔다
             if torch.cuda.is_available():
                 pipe.to("cpu")
                 torch.cuda.empty_cache()
