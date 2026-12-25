@@ -23,7 +23,8 @@ from .frontmatter import find as find_frontmatter
 from .glossary import glossary_paths, glossary_prompt, load_glossary
 from .llm import TOKENS, make_client
 from .ocr import cross_check, crop_region, dots_over_strokes, make_ocr, ocr_agreement
-from .order import classify_styles, order_and_classify, pixel_style_check
+from .memory import StoryMemory
+from .order import classify_styles, order_and_classify, order_by_panels, pixel_style_check, pixel_styles
 from .page import Page, Region
 from .progress import emit
 from .render import make_renderer
@@ -130,6 +131,7 @@ class Pipeline:
         self.defer_claude = False
         self._letters: list[tuple[Path, Page]] = []   # 책 끝에서 손글씨를 그릴 장(대사 다듬기 뒤에 한꺼번에)
         self._book: dict[Path, Page] = {}     # 이번에 검수한 장(대사 다듬기에 쓴다)
+        self._memory: StoryMemory | None = None   # 번역에 이어 줄 앞쪽 대사와 이름표(run 마다 새로)
         self._wordless: dict[Path, str] = {}  # 대사 없는 뒷장 {장: 이유}. 원본을 두고 번역·검수를 건너뛴다
 
     # ---- lazy loaders -------------------------------------------------
@@ -379,20 +381,30 @@ class Pipeline:
         t2 = time.time()
         emit("stage", name="순서·분류")
         sub = {}
+        by_panel = self.cfg.llm.backend == "ollama" and self.cfg.llm.order_by == "panel"
         if self.cfg.llm.backend == "ollama":
             ts = time.time()
-            with TOKENS.scope(stage="순서"):
-                order_and_classify(self.cfg, self.client, image, page)
+            if by_panel:
+                order_by_panels(page, layout_items)
+            else:
+                with TOKENS.scope(stage="순서"):
+                    order_and_classify(self.cfg, self.client, image, page)
             sub["순서"] = time.time() - ts
             ts = time.time()
-            if self.cfg.render.match_style:
+            # 원문 글꼴을 따라 그릴 때만 비전 모델에 묻는다. 효과음 가려내기에는 획 굵기로 충분하다
+            by_pixel = by_panel and not self.cfg.render.match_font
+            if self.cfg.render.match_style and by_pixel:
+                pixel_styles(np.array(image.convert("L")), page)
+            elif self.cfg.render.match_style:
                 with TOKENS.scope(stage="글꼴"):
                     classify_styles(self.cfg, self.client, image, page)
             sub["글꼴"] = time.time() - ts
             # 번역 전에 글꼴 판정을 원문 획으로 보정한다 (번역 단계의 손글씨 효과음 판정이 이 값을 쓴다)
-            pixel_style_check(np.array(image.convert("L")), page)
+            if not by_pixel:
+                pixel_style_check(np.array(image.convert("L")), page)
             self._mark_layout_sfx(page, layout_items)     # 아래 cross_check 전에: 효과음은 이미 원본을 둔다
-            page.models["vision"] = self.cfg.llm.vision_model
+            if not by_pixel:
+                page.models["vision"] = self.cfg.llm.vision_model
         else:
             from .order import heuristic_order
             pos = {rid: i for i, rid in enumerate(heuristic_order(page.regions, page.width))}
@@ -411,7 +423,7 @@ class Pipeline:
         merge_unquoted(page)                 # 색으로 나눴지만 한 문장이었던 조각은 다시 합친다
         emit("stage", name="번역")
         with TOKENS.scope(stage="번역"):
-            translate_page(self.cfg, self.client, page, glossary)
+            translate_page(self.cfg, self.client, page, glossary, ask_kinds=by_panel, memory=self._memory)
         t4 = time.time()
         pre = getattr(page, "timing", {}) or {}
         console.print(
@@ -597,6 +609,7 @@ class Pipeline:
         self._pending, self._resume = {}, None
         self._wordless = {}
         self._letters, self._book, self._text_pages = [], {}, 0
+        self._memory = StoryMemory(self.cfg, glossary, self.out / "auto_names.json", fresh=force)
         self._glossary_text = glossary_prompt(glossary)      # 글자만 보내는 검수에 함께 준다
         book = list(images)
         first = (list_images(input_dir) or [None])[0]
@@ -842,11 +855,20 @@ class Pipeline:
     def _run_chunk(self, images, prepared, glossary, renderers, rerender, force, front, done, total) -> None:
         """묶음 하나를 ② LLM → ③ 지우기·그리기 순서로 돈다. 두 단계를 장마다 번갈아 하지 않는 것이 핵심이다."""
         pages: dict[Path, Page] = {}
+        story = [prepared[s][1] for s in images if s in prepared and s not in front]
+        if story and self._memory is not None:
+            TOKENS.page = ""
+            with TOKENS.scope(stage="이름표"):
+                added = self._memory.learn_names(self.client, story)
+            if added:
+                console.print("  이름표: " + ", ".join(f"{k} → {v}" for k, v in added.items()), style="dim", markup=False)
         for i, src in enumerate(images):
             emit("page", index=done + i, total=total, name=src.name)
             page = self._analyze_one(src, prepared, glossary, renderers, rerender, force, front)
             if page is not None:
                 pages[src] = page
+                if self._memory is not None:
+                    self._memory.add(page)
         for i, src in enumerate(images):
             if src not in pages:
                 continue

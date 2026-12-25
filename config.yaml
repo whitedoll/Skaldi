@@ -27,15 +27,19 @@ llm:
   backend: ollama               # ollama | gemini (gemini는 번역 전용)
   ollama_host: http://127.0.0.1:11434
   # 역할별 모델. 벤치마크 결과로 조정한다.
-  # gemma4 26B-A4B(MoE, 토큰당 3.8B 활성) 2비트. 12GB 카드에서 11GB·79% GPU 로 올라가도 12b 만큼 빠르다.
+  # gemma4 26B-A4B(MoE, 토큰당 3.8B 활성) QAT 4비트. 그림 인식 파일까지 받는 크기 약 15.4GB.
+  # 12GB 카드에서는 약 6GB 가 일반 메모리로 넘치지만 번역 3.4초/쪽이다(예전 2비트 2.8초). 메모리가 모자라거나
+  # 더 빨라야 하면 두 줄을 예전 2비트로 바꾼다: hf.co/unsloth/gemma-4-26B-A4B-it-GGUF:UD-Q2_K_XL (약 11GB)
   # 비전과 번역을 같은 모델로 두어야 쪽마다 모델 교체가 없다(실측 37.6초/쪽, 섞으면 50초/쪽).
-  vision_model: hf.co/unsloth/gemma-4-26B-A4B-it-GGUF:UD-Q2_K_XL   # 읽기 순서 판정, 말풍선 밖 글자 분류, LLM OCR 옵션
-  translate_model: hf.co/unsloth/gemma-4-26B-A4B-it-GGUF:UD-Q2_K_XL   # 번역
+  vision_model: hf.co/unsloth/gemma-4-26B-A4B-it-qat-GGUF:UD-Q4_K_XL   # 읽기 순서 판정, 말풍선 밖 글자 분류, LLM OCR 옵션
+  translate_model: hf.co/unsloth/gemma-4-26B-A4B-it-qat-GGUF:UD-Q4_K_XL   # 번역
   translate_fallbacks:          # 거부·순화 감지 시 순서대로 재시도
     - gemma4:12b
     - qwen3.5:9b
     - exaone3.5:7.8b
   temperature: 0.1
+  order_by: panel               # 읽기 순서·분류: panel(칸 배치로 순서를 정하고 종류는 번역 때 함께 묻는다. 장당 약 3.5초 빠름)
+                                # | vision(비전 모델이 페이지 그림을 보고 정한다)
   page_long_side: 1536          # 비전 모델에 보내는 페이지 축소 크기
   gemini_model: gemini-2.5-flash
   gemini_api_key_env: GEMINI_API_KEY
@@ -43,6 +47,9 @@ llm:
 translate:
   source_lang: 일본어
   target_lang: 한국어
+  context_lines: 30             # 앞쪽 대사와 번역을 이만큼까지 함께 보내 이름·말투·상황을 잇는다 (0이면 쪽마다 따로 번역)
+  name_table: true              # 새 인물 이름이 보이면 한국어 표기를 정해 끝까지 같은 표기를 쓴다(작업 폴더 auto_names.json).
+                                # 용어집 names 에 적은 이름은 용어집을 따른다
 
 layout:                         # 말풍선·글자·효과음 분할 모델(koharu). 장당 약 2.4초
   enabled: true
@@ -59,6 +66,7 @@ layout:                         # 말풍선·글자·효과음 분할 모델(koh
   bubble_threshold: 0.5
   text_threshold: 0.25
   sfx_threshold: 0.2
+  panel_threshold: 0.3          # 칸. 읽기 순서를 정하는 데만 쓴다(llm.order_by: panel)
 
 frontmatter:                    # 표지·속표지 같은 앞장은 번역하지 않고 원본을 둔다
   skip: true
@@ -177,7 +185,7 @@ render:
                                 # 줄을 바꾸고, 그래도 넘칠 때만 더 줄인다. 크기를 더 고르게 하려면 올린다 (0이면 끔)
   word_src_ratio: 0.7           # 단어 중간을 끊기 전에 원문 크기의 이 배까지는 단어 단위로 줄여 본다.
                                 # 끊긴 단어가 거슬리면 내리고, 크기 차이가 거슬리면 min_src_ratio 와 같게 둔다
-  match_style: true             # 원문 글꼴 계열(고딕/명조/손글씨) 판정.
+  match_style: true             # 원문 글꼴 계열(고딕/명조/손글씨) 판정. match_font 를 끄면 획 굵기로만 잰다(order_by: panel).
                                 # 거의 전부를 손글씨로 답하면 판정을 버리고 고딕으로 둔다.
                                 # 그릴 때 반영 여부는 아래 match_font 가 정한다
   match_weight: true            # 원문 굵기(굵은 글씨)를 따라감. 끄면 모두 보통 굵기

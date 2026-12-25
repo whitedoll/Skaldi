@@ -95,6 +95,26 @@ def build_cmd(spec: dict[str, Any], targets: list[str], resume: bool = False) ->
     return cmd, log
 
 
+_procs: set[subprocess.Popen] = set()       # 지금 도는 skaldi 자식 프로세스
+
+
+def kill_all() -> None:
+    """도는 자식 프로세스를 그것이 띄운 CLI 까지 모두 끝낸다(프로그램을 닫을 때)."""
+    import psutil
+
+    for proc in list(_procs):
+        try:
+            tree = psutil.Process(proc.pid)
+            victims = [*tree.children(recursive=True), tree]
+        except psutil.NoSuchProcess:
+            continue
+        for p in victims:
+            try:
+                p.kill()
+            except psutil.Error:
+                pass
+
+
 def _run_once(cmd: list[str], targets: list[str], st: dict[str, Any], log: list[str],
               cancel: threading.Event | None) -> Iterator[None]:
     """자식 프로세스 하나를 돌리며 st·log 를 고친다(바뀔 때마다 한 번씩 yield). 끝나면 st['returncode'],
@@ -106,6 +126,7 @@ def _run_once(cmd: list[str], targets: list[str], st: dict[str, Any], log: list[
                                  "HF_HUB_DISABLE_PROGRESS_BARS": "1", "HF_HUB_DISABLE_SYMLINKS_WARNING": "1"},
                             creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
     st["proc"] = proc
+    _procs.add(proc)
     if cancel is not None:                      # 줄이 한참 안 나와도 취소가 바로 먹히도록 따로 지켜본다
         def watch() -> None:
             while proc.poll() is None:
@@ -151,6 +172,7 @@ def _run_once(cmd: list[str], targets: list[str], st: dict[str, Any], log: list[
         log.append(line)
         yield
     proc.wait()
+    _procs.discard(proc)
     st.pop("proc", None)
     st["returncode"] = proc.returncode
 

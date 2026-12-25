@@ -1,6 +1,7 @@
 """검수·실행 GUI (gradio).
 
-  uv run python gui.py            # http://127.0.0.1:7860
+  uv run python gui.py            # 독립 창으로 연다
+  uv run python gui.py --browser  # 예전처럼 브라우저로 연다 (http://127.0.0.1:7860)
   uv run python gui.py --port 7870
 
 탭 1 실행: 폴더·zip 을 여러 개 골라 파이프라인으로 처리
@@ -29,8 +30,8 @@ from skaldi.config import ROOT, load_config
 from skaldi.export import export_result, list_works, renderers_in
 from skaldi.page import Page
 from skaldi.pipeline import MANUAL_NOTE, Pipeline
-from skaldi import schedule
-from skaldi.runner import SPEC_KEYS, estimate_spec, run_job
+from skaldi import schedule, window
+from skaldi.runner import SPEC_KEYS, estimate_spec, kill_all, run_job
 
 CFG = load_config()
 DEFAULT_OUT = CFG.abs(CFG.paths.output)
@@ -155,6 +156,8 @@ def _close_picker() -> None:
 
 def _ask(kind: str) -> list[str]:
     """상주 프로세스에 요청 한 번. 프로세스가 죽어 있었으면 한 번 다시 띄워 재시도한다."""
+    if window.has_dialogs():
+        return window.ask_paths(kind)
     for attempt in (1, 2):
         proc = _picker()
         try:
@@ -182,11 +185,11 @@ def split_paths(text: str) -> list[str]:
 def add_paths(current: str, new: list[str]) -> str:
     """이미 목록에 있는 경로는 건너뛰고 뒤에 덧붙인다."""
     paths = split_paths(current)
-    have = {p.lower() for p in paths}
+    have = {os.path.normcase(p) for p in paths}      # 윈도우만 대소문자를 가리지 않는다
     for p in new:
-        if p.lower() not in have:
+        if os.path.normcase(p) not in have:
             paths.append(p)
-            have.add(p.lower())
+            have.add(os.path.normcase(p))
     return "\n".join(paths)
 
 
@@ -738,19 +741,48 @@ def free_port(start: int, tries: int = 20) -> int:
     return start
 
 
+def busy_text() -> str:
+    """창을 닫기 전에 물을 말. 도는 작업도 기다리는 예약도 없으면 빈 문자열."""
+    if schedule.RUN_LOCK.locked():
+        return "번역이 도는 중입니다. 닫으면 작업이 중단됩니다. 닫을까요?"
+    n = schedule.pending_count()
+    return f"기다리는 예약이 {n}건 있습니다. 창을 닫아 두면 예약이 돌지 않습니다. 닫을까요?" if n else ""
+
+
 def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("--port", type=int, default=7860)
-    ap.add_argument("--share", action="store_true")
+    ap.add_argument("--browser", action="store_true", help="독립 창 대신 브라우저로 연다")
+    ap.add_argument("--share", action="store_true", help="외부 접속 주소를 만든다(브라우저로 연다)")
     args = ap.parse_args()
+    use_window = not (args.browser or args.share)
+    if use_window:
+        why = window.problem()
+        if why:
+            print(f"창을 띄울 수 없어 브라우저로 엽니다: {why}")
+            use_window = False
     port = free_port(args.port)
     if port != args.port:
         print(f"포트 {args.port} 이(가) 사용 중이라 {port} 로 엽니다.")
-    warm_picker()          # 첫 클릭도 바로 열리도록 대화상자 프로세스를 미리 띄운다
+    if not use_window or sys.platform == "win32":
+        warm_picker()      # 첫 클릭도 바로 열리도록 대화상자 프로세스를 미리 띄운다
     schedule.init()        # 예약 목록을 읽고 작업 스레드를 띄운다(지난번에 넣어 둔 예약도 이어서 기다린다)
     if schedule.pending_count():
         print(f"기다리는 예약 {schedule.pending_count()}건이 있습니다.")
-    build().launch(server_name="127.0.0.1", server_port=port, share=args.share, inbrowser=True)
+    demo = build()
+    if not use_window:
+        demo.launch(server_name="127.0.0.1", server_port=port, share=args.share, inbrowser=True)
+        return
+    _, url, _ = demo.launch(server_name="127.0.0.1", server_port=port, inbrowser=False, prevent_thread_lock=True)
+    try:
+        window.run(url, "Skaldi", busy_text)
+    finally:
+        # 창을 닫으면 프로그램이 끝난다. 돌던 번역(자식 프로세스)을 남기지 않고, 돌던 예약은 다음에 '중단됨'으로 보인다.
+        schedule.freeze()
+        kill_all()
+        _close_picker()
+        sys.stdout.flush()
+        os._exit(0)        # 한도를 기다리는 작업 스레드가 있으면 보통 종료로는 끝나지 않는다
 
 
 if __name__ == "__main__":

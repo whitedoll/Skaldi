@@ -14,7 +14,8 @@
 | | 내용 |
 |---|---|
 | 그래픽카드 | NVIDIA, VRAM 12GB 이상 권장 (RTX 3080 Ti 12GB에서 개발·실측) |
-| 저장 공간 | 약 15GB (번역 모델 11GB + 나머지 모델 1.9GB + 파이썬 패키지) |
+| 저장 공간 | 약 20GB (번역 모델 15.4GB + 나머지 모델 1.9GB + 파이썬 패키지) |
+| 메모리 | 32GB에서 실측. VRAM 12GB면 번역 모델 약 6GB가 일반 메모리로 넘친다. 모자라면 `config.yaml` 의 `llm` 에 적힌 2비트 모델(11GB)로 바꾼다 |
 | [Ollama](https://ollama.com/download) | 번역·분류용. 설치 후 실행 중이어야 한다 |
 | 윈도우 | 아래 설치 스크립트는 Windows PowerShell 기준. macOS·Linux는 [수동 설치](#수동-설치) 참고 |
 
@@ -54,9 +55,12 @@ uv run python scripts/setup_check.py
 <summary><b>수동 설치</b> (macOS·Linux이거나 스크립트를 쓰고 싶지 않을 때)</summary>
 
 ```bash
+# 우분투에서 독립 창에 필요한 시스템 패키지 (22.04 는 libasound2t64 대신 libasound2)
+sudo apt install libnss3 libxkbfile1 libasound2t64 libegl1 libgl1 libxcb-cursor0 libxkbcommon-x11-0 libxcb-icccm4 libxcb-keysyms1 libxcb-shape0
+
 uv sync                                        # 파이썬 패키지 (GUI 포함)
 uv sync --extra gemini --extra anytext         # 선택 기능까지
-ollama pull hf.co/unsloth/gemma-4-26B-A4B-it-GGUF:UD-Q2_K_XL   # 번역·분류 모델
+ollama pull hf.co/unsloth/gemma-4-26B-A4B-it-qat-GGUF:UD-Q4_K_XL   # 번역·분류 모델
 uv run python scripts/download_models.py       # 탐지·OCR·분할·LaMa·글꼴
 uv run python scripts/download_models.py --anytext   # AnyText 가중치까지 (약 2GB)
 uv run python scripts/setup_check.py           # 점검
@@ -73,7 +77,13 @@ uv run python scripts/setup_check.py           # 점검
 uv run python gui.py
 ```
 
-브라우저에서 http://127.0.0.1:7860 이 열린다(포트가 쓰이고 있으면 빈 포트를 골라 알려 준다). zip이나 폴더를 고르고 실행을 누르면 된다.
+독립 창이 열린다. zip이나 폴더를 고르고 실행을 누르면 된다.
+
+터미널 없이 두 번 눌러 열고 싶으면 바로가기를 한 번 만들어 둔다(윈도우는 바탕 화면, 우분투는 앱 목록).
+
+```bash
+uv run python scripts/make_shortcut.py
+```
 
 명령줄로도 같다.
 
@@ -146,8 +156,12 @@ output/
 ## GUI
 
 ```bash
-uv run python gui.py          # --port 7870 으로 포트 지정 가능
+uv run python gui.py             # 독립 창
+uv run python gui.py --browser   # 브라우저로 열기 (http://127.0.0.1:7860, --port 7870 으로 포트 지정 가능)
 ```
+
+- **창을 닫으면 프로그램이 끝난다.** 번역이 돌고 있거나 기다리는 예약이 있으면 닫기 전에 묻는다. 닫으면 돌던 작업은 중단되고, 기다리던 예약은 다시 켤 때까지 돌지 않는다.
+- 윈도우는 Edge WebView2(윈도우 11에 기본 포함), 우분투는 Qt로 창을 띄운다. 창을 띄울 수 없으면 이유를 찍고 브라우저로 연다.
 
 - **실행 탭** — 입력을 한 줄에 하나씩 여러 개 넣고 순서대로 처리한다. `📦 zip/파일 선택`(Ctrl·Shift로 여러 개), `📁 폴더 선택`(취소를 누를 때까지 반복해서 물어본다), `🗑 목록 비우기`. 다른 기기에서 접속했다면 "브라우저에서 올리기"로 업로드한다. 진행 막대에 전체·현재 작업 진행률과 남은 시간, 지금 도는 단계가 실시간으로 뜬다.
 - **검수 탭** — 페이지를 고르면 원본과 결과를 나란히 보여 준다. 표에서 `text_ko`(번역문), `category`(대사/나레이션/라벨/효과음/신음), `render`(그릴지), `style`·`weight`(글꼴 계열·굵기)를 고치고 **저장 후 다시 그리기**를 누르면 그 페이지만 다시 그린다.
@@ -284,7 +298,8 @@ uv run python -m skaldi "book.zip" --config config_book.yaml
 | `render.vertical_text` | false | 번역문 세로쓰기 허용. false 면 말풍선 갈래·라벨·말풍선 밖 세로 글 모두 가로로 쓴다(GUI '세로쓰기 허용') |
 | `render.bubble_group_floor` | 0.8 | 한 페이지 대사 글자 크기를 서로 맞추는 정도. 0이면 끔 |
 | `render.bubble_fit` | 0.7 | 1에 가까울수록 글자가 말풍선 곡선을 안 벗어나지만 작아진다 |
-| `render.match_font` | false | 그릴 때 원문 글꼴 계열(고딕/명조/손글씨)·굵기를 따라간다. 끄면 한 페이지가 모두 기본 고딕 |
+| `llm.order_by` | panel | 읽기 순서와 말풍선 밖 글자 분류. `panel` 은 칸 배치로 순서를 정하고 종류는 번역할 때 함께 묻는다. `vision` 은 비전 모델이 페이지를 보고 정한다(장당 약 3.5초 느림) |
+| `render.match_font` | false | 그릴 때 원문 글꼴 계열(고딕/명조/손글씨)·굵기를 따라간다. 끄면 한 페이지가 모두 기본 고딕. 끈 채 번역한 작품을 켜고 다시 그리면 계열이 부정확하니 켜고 다시 번역한다 |
 | `render.match_style` | true | 원문 글꼴 계열 판정. 손글씨 효과음 가려내기에도 쓰여 보통 켜 둔다 |
 | `render.match_weight` | true | `match_font` 가 켜졌을 때 굵기도 따라간다 |
 | `render.bubble_stroke_ratio` | 0.15 | 말풍선 안 글자의 흰 외곽선 두께. 0이면 없음 |
@@ -313,7 +328,7 @@ uv run python -m skaldi "book.zip" --config config_book.yaml
 | 자리마다 글자 크기가 너무 다르다 | `render.min_src_ratio` 를 0.9 쯤으로 올린다(대신 단어 중간 줄바꿈이 늘어난다) |
 | 말풍선 밖 세로 번역문이 읽기 힘들다, 지운 자리가 하얗게 티 난다 | `--free-horizontal` (GUI '말풍선 밖 세로 글 가로쓰기') |
 | 글꼴이 들쭉날쭉하다(손글씨체·굵은 글씨가 섞임) | GUI '원문 글꼴 따라가기' 를 끈다(기본은 꺼짐). CLI 는 `--no-match-font` |
-| 이름이 매번 다르게 번역된다 | 용어집 `names` 에 적는다 |
+| 이름이 잘못 정해져 끝까지 틀리게 나온다 | 프로그램이 정한 표기는 작업 폴더 `auto_names.json` 에 있다. 용어집 `names` 에 맞는 표기를 적으면 그쪽을 따른다 |
 | 어떤 모델도 번역을 거부한다 | JSON에 `refused: true` 로 남는다. 검수 탭에서 직접 입력 |
 
 ## 더 읽을거리

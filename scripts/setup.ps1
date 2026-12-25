@@ -59,6 +59,7 @@ if (-not $SkipOllama) {
                 Write-Host "  이미 있음: $m"
             } else {
                 Write-Host "  받는 중: $m" -ForegroundColor Green
+                if ($m -like "*gemma-4-26B-A4B-it-qat*") { Write-Host "    (약 15.4GB 라 오래 걸립니다. 끊기면 다시 실행하세요. 이어서 받습니다)" }
                 & ollama pull $m
                 if ($LASTEXITCODE -ne 0) { Warn "내려받기 실패: $m (건너뜁니다)" }
             }
@@ -81,4 +82,5 @@ Step "점검"
 
 Write-Host "`n설치 완료. 다음으로:" -ForegroundColor Green
 Write-Host "  uv run skaldi samples          # 예제 이미지 번역"
-Write-Host "  uv run python gui.py           # 브라우저 화면으로 쓰기"
+Write-Host "  uv run python gui.py           # 창으로 쓰기"
+Write-Host "  uv run python scripts/make_shortcut.py   # 바탕 화면 바로가기 만들기"

@@ -48,10 +48,13 @@ class OcrCfg(BaseModel):
 class LlmCfg(BaseModel):
     backend: str = "ollama"
     ollama_host: str = "http://127.0.0.1:11434"
-    vision_model: str = "qwen3.5:9b"
-    translate_model: str = "qwen3.5:9b"
+    vision_model: str = "hf.co/unsloth/gemma-4-26B-A4B-it-qat-GGUF:UD-Q4_K_XL"
+    translate_model: str = "hf.co/unsloth/gemma-4-26B-A4B-it-qat-GGUF:UD-Q4_K_XL"
     translate_fallbacks: list[str] = Field(default_factory=list)
     temperature: float = 0.1
+    # 읽기 순서·분류를 정하는 방식. panel: 칸 배치로 순서를 정하고 종류는 번역 호출에서 함께 묻는다(그림 호출 없음)
+    # vision: 비전 모델이 페이지 그림을 보고 정한다
+    order_by: Literal["panel", "vision"] = "panel"
     page_long_side: int = 1536
     gemini_model: str = "gemini-2.5-flash"
     gemini_api_key_env: str = "GEMINI_API_KEY"
@@ -60,6 +63,8 @@ class LlmCfg(BaseModel):
 class TranslateCfg(BaseModel):
     source_lang: str = "일본어"
     target_lang: str = "한국어"
+    context_lines: int = 30     # 앞쪽 대사·번역을 이만큼까지 함께 보내 이름·말투를 잇는다 (0이면 쪽마다 따로)
+    name_table: bool = True     # 새 인물 이름이 보이면 한국어 표기를 정해 작품 끝까지 같은 표기를 쓰게 한다
 
 
 class EraseCfg(BaseModel):
@@ -172,6 +177,7 @@ class LayoutCfg(BaseModel):
     bubble_threshold: float = 0.5       # 모델 카드 권장값
     text_threshold: float = 0.25
     sfx_threshold: float = 0.2
+    panel_threshold: float = 0.3        # 칸은 읽기 순서를 정하는 데만 쓴다(llm.order_by: panel)
 
 
 class FrontMatterCfg(BaseModel):

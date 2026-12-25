@@ -192,6 +192,12 @@ def pending_count() -> int:
         return sum(1 for j in _jobs if j["status"] in ("waiting", "running"))
 
 
+def freeze() -> None:
+    """프로그램을 끝내기 직전에 부른다. 목록을 잠가, 강제로 끝낸 예약이 '실패'로 적히지 않고
+    '실행 중'으로 남게 한다(다음에 켤 때 _load 가 '중단됨'으로 바꾼다). 풀지 않는다."""
+    _lock.acquire()
+
+
 # ---------------------------------------------------------------- 절전 막기 (윈도우)
 def _keep_awake(on: bool) -> None:
     try:

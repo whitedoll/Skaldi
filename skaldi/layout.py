@@ -51,7 +51,7 @@ class KoharuLayout:
         import torch
 
         th = {"text": self.cfg.text_threshold, "onomatopoeia": self.cfg.sfx_threshold,
-              "bubble": self.cfg.bubble_threshold, "panel": 1.1}
+              "bubble": self.cfg.bubble_threshold, "panel": self.cfg.panel_threshold}
         try:
             with warnings.catch_warnings():
                 warnings.simplefilter("ignore")

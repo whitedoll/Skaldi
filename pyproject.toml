@@ -23,6 +23,8 @@ dependencies = [
     # 글자 판독 재확인(CharSpot)을 CPU 로 돌린다
     "onnxruntime>=1.20",
     "resvg-py>=0.5.0",
+    # 창을 닫을 때 도는 자식 프로세스를 정리한다
+    "psutil>=5.9",
 ]
 
 [project.scripts]
@@ -34,7 +36,12 @@ anytext = ["diffusers>=0.37", "scikit-image>=0.24"]
 
 # GUI 는 dependency-group 으로 두고 아래 default-groups 로 기본 설치한다
 [dependency-groups]
-gui = ["gradio>=5"]
+gui = [
+    "gradio>=5",
+    # 독립 창. 윈도우는 WebView2, 리눅스는 Qt(PySide6)를 쓴다
+    "pywebview>=5.4 ; sys_platform != 'linux'",
+    "pywebview[pyside6]>=5.4 ; sys_platform == 'linux'",
+]
 
 [tool.uv]
 # gui 그룹을 기본 포함 (uv sync 만 해도 gradio 설치됨, 빼려면 --no-group gui)

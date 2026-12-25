@@ -55,6 +55,88 @@ def heuristic_order(regions: list[Region], page_w: int) -> list[int]:
     return out
 
 
+def _inter(a: list[int], b: list[int]) -> int:
+    return max(0, min(a[2], b[2]) - max(a[0], b[0])) * max(0, min(a[3], b[3]) - max(a[1], b[1]))
+
+
+def _area(b: list[int]) -> int:
+    return max(1, (b[2] - b[0]) * (b[3] - b[1]))
+
+
+def _clean_panels(panels: list[list[int]], w: int, h: int) -> list[list[int]]:
+    """너무 작은 칸, 거의 같은 칸, 여러 칸을 묶은 큰 상자를 뺀다."""
+    keep: list[list[int]] = []
+    for p in sorted((p for p in panels if _area(p) > 0.01 * w * h), key=_area):
+        if any(_inter(p, q) / (_area(p) + _area(q) - _inter(p, q)) > 0.7 for q in keep):
+            continue
+        inner = [q for q in keep if _inter(p, q) / _area(q) > 0.8]
+        if inner and sum(map(_area, inner)) > 0.6 * _area(p):
+            continue
+        keep.append(p)
+    return keep
+
+
+def _sort_panels(panels: list[list[int]], w: int, h: int, tol: float = 0.03) -> list[list[int]]:
+    """칸 읽기 순서. 위아래로 먼저 가르고, 안 갈리면 오른쪽·왼쪽으로 가른다. 기운 칸 테두리가 조금 겹치는 것은
+    페이지 크기의 tol 까지 봐준다."""
+    if len(panels) < 2:
+        return list(panels)
+    for ax, slack in ((1, tol * h), (0, tol * w)):
+        s = sorted(panels, key=lambda p: p[ax])
+        end = s[0][ax + 2]
+        for i in range(1, len(s)):
+            if s[i][ax] >= end - slack:
+                a, b = _sort_panels(s[:i], w, h, tol), _sort_panels(s[i:], w, h, tol)
+                return a + b if ax == 1 else b + a
+            end = max(end, s[i][ax + 2])
+    return sorted(panels, key=lambda p: (p[1] + p[3]) / 2 / h - 0.5 * (p[0] + p[2]) / 2 / w)
+
+
+def panel_order(regions: list[Region], items: list[dict] | None, w: int, h: int) -> list[int]:
+    """분할 모델이 찾은 칸의 순서를 먼저 정하고, 칸 안에서 heuristic_order 로 글 순서를 정한다.
+    칸이 두 개 미만이면 heuristic_order 그대로다.
+
+    실측 40쪽: 단순 규칙과 16쪽이 달랐고, 11쪽은 옆 칸 대사가 섞이던 것이 풀렸으며 뚜렷이 나빠진 쪽은 없었다."""
+    panels = _sort_panels(_clean_panels([it["box"] for it in items or [] if it["cls"] == "panel"], w, h), w, h)
+    if len(panels) < 2:
+        return heuristic_order(regions, w)
+    groups: list[list[Region]] = [[] for _ in panels]
+    for r in regions:
+        cover = [_inter(r.box, p) / _area(r.box) for p in panels]
+        best = max(cover)
+        if best > 0.2:             # 비슷하게 덮는 칸이 여럿이면(칸 안의 작은 칸) 작은 쪽
+            k = min((i for i, c in enumerate(cover) if c > best - 0.1), key=lambda i: _area(panels[i]))
+        else:                      # 칸 밖 글자는 가장 가까운 칸
+            cx, cy = (r.box[0] + r.box[2]) / 2, (r.box[1] + r.box[3]) / 2
+            k = min(range(len(panels)), key=lambda i: max(panels[i][0] - cx, 0, cx - panels[i][2]) ** 2
+                    + max(panels[i][1] - cy, 0, cy - panels[i][3]) ** 2)
+        groups[k].append(r)
+    return [i for g in groups for i in heuristic_order(g, w)]
+
+
+def order_by_panels(page: Page, items: list[dict] | None) -> None:
+    """비전 모델 없이 order 와 잠정 category 를 채운다. 말풍선 밖 글자는 우선 대사로 두고,
+    번역 모델이 종류를 함께 답하면 apply_kinds 가 정한다."""
+    pos = {rid: i for i, rid in enumerate(panel_order(page.regions, items, page.width, page.height))}
+    for r in page.regions:
+        r.order = pos[r.id]
+        # 말풍선 밖의 기호뿐인 글(．．． ！？ ♡)은 옮길 말이 없다. 화면 가장자리 띠를 '．．．'로 읽어 지우고 그리던 것도 막는다
+        wordless = r.kind == "free_text" and r.text_ja.strip() and not re.search(r"\w", r.text_ja)
+        apply_category(r, "sfx" if wordless else "dialogue")
+    sibling_sfx(page.regions)
+
+
+def apply_kinds(regions: list[Region], kinds: dict[int, str]) -> None:
+    """번역 모델이 답한 말풍선 밖 글자의 종류를 적용한다. 이미 원본을 두기로 한 영역은 건드리지 않는다."""
+    for r in regions:
+        kind = kinds.get(r.id)
+        if r.kind != "free_text" or r.category != "dialogue" or not r.render or kind in (None, "dialogue"):
+            continue
+        if kind == "sfx" and too_long_for_sfx(r.text_ja):
+            continue
+        apply_category(r, kind)
+
+
 def annotated_page(image: Image.Image, regions: list[Region], long_side: int, font_path) -> Image.Image:
     """박스에 번호를 그린 축소 페이지."""
     scale = min(1.0, long_side / max(image.size))
@@ -119,7 +201,11 @@ def order_and_classify(cfg: Config, client: OllamaClient, image: Image.Image, pa
             page.warnings.append("모델이 준 순서가 불완전해 휴리스틱으로 대체")
         seq = fallback
     else:
-        seq += [i for i in fallback if i not in seq]  # 빠진 번호는 휴리스틱 위치로
+        # 빠진 번호는 휴리스틱에서 바로 앞이던 번호 뒤에 끼운다. 끝에 붙였더니 모델이 자주 빠뜨리는 0번(첫 대사)이
+        # 맨 뒤로 갔다(40쪽 중 6쪽)
+        for k, i in enumerate(fallback):
+            if i not in seq:
+                seq.insert(seq.index(fallback[k - 1]) + 1 if k else 0, i)
 
     pos = {rid: i for i, rid in enumerate(seq)}
     # 분류 결과에 없는 번호를 unknown 으로 두면 말풍선 밖 대사가 통째로 사라진다.
@@ -400,3 +486,19 @@ def pixel_style_check(gray: np.ndarray, page: Page, threshold: float = 0.37, pag
         if v is not None and v < limit:
             r.notes = (r.notes + f" 글꼴:획 고름({v:.2f}<{limit:.2f}) {r.style}→인쇄체").strip()
             r.style = typeset
+
+
+def pixel_styles(gray: np.ndarray, page: Page, threshold: float = 0.37, page_ratio: float = 1.2,
+                 ceiling: float = 0.40) -> None:
+    """비전 모델 없이 획 굵기만으로 말풍선 안 글자를 인쇄체(gothic)와 손글씨(hand)로 가른다. 기준은 pixel_style_check 와 같다.
+
+    효과음 가려내기에 쓰는 값이다. 명조를 못 가리고 손글씨로 보는 일이 비전 모델보다 많아(40쪽에서 45곳),
+    원문 글꼴을 따라 그릴 때(render.match_font)는 classify_styles 를 쓴다."""
+    var = [(r, stroke_variation(gray, r.box, r.text_ja)) for r in page.regions if r.kind == "bubble_text"]
+    base = [v for r, v in var if v is not None and v < ceiling and len(_SFX_STRIP.sub("", r.text_ja)) > 3]
+    limit = max(threshold, min(ceiling, float(np.median(base)) * page_ratio)) if len(base) >= 3 else threshold
+    for r in page.regions:
+        r.style = "gothic"
+    for r, v in var:
+        if v is not None and v >= limit:
+            r.style = "hand"

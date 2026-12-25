@@ -6,29 +6,37 @@ from typing import Any
 from .config import Config
 from .glossary import glossary_prompt
 from .llm import looks_refused
+from .memory import StoryMemory
 from .normalize import leftover_cjk, normalize_ko
 from .ocr import OCR_MISMATCH
-from .order import filler_allowed, sfx_allowed_in_bubble, sibling_sfx
+from .order import apply_kinds, filler_allowed, sfx_allowed_in_bubble, sibling_sfx
 from .page import Page, Region
 
-_SCHEMA = {
+_ITEM = {
     "type": "object",
     "properties": {
-        "translations": {
-            "type": "array",
-            "items": {
-                "type": "object",
-                "properties": {
-                    "id": {"type": "integer"},
-                    "ko": {"type": "string"},
-                    "note": {"type": "string", "enum": ["ok", "sfx", "filler", "unclear"]},
-                },
-                "required": ["id", "ko", "note"],
-            },
-        }
+        "ko": {"type": "string"},
+        "note": {"type": "string", "enum": ["ok", "sfx", "filler", "unclear"]},
     },
-    "required": ["translations"],
+    "required": ["ko", "note"],
 }
+_KIND = {"type": "string", "enum": ["dialogue", "narration", "label", "sfx"]}
+
+
+def _keyed(ids: list[int], item: dict[str, Any]) -> dict[str, Any]:
+    keys = [f"id{i}" for i in ids]
+    return {"type": "object", "properties": {k: item for k in keys}, "required": keys}
+
+
+def _schema(n: int, free: list[int]) -> dict[str, Any]:
+    """번호마다 칸을 미리 만들어 둔 답 형식. free 는 종류도 함께 물을 말풍선 밖 글자(llm.order_by: panel).
+
+    번호를 모델이 적는 목록 꼴([{id, ko, note}, …])에서는 번호를 건너뛰거나, 빠진 번호 없이 번역이 옆 번호로
+    밀리거나, 같은 말을 끝없이 되풀이했다(25쪽 199개: 빠짐 8 → 0, 밀린 쪽 1 → 0, 3.6 → 2.7초/쪽)."""
+    props: dict[str, Any] = {"free_kinds": _keyed(free, _KIND)} if free else {}
+    props["translations"] = _keyed(list(range(n)), _ITEM)
+    return {"type": "object", "properties": props, "required": list(props)}
+
 
 _CAT_KO = {"dialogue": "대사", "narration": "나레이션", "label": "라벨/제목", "sfx": "효과음", "unknown": "미분류"}
 
@@ -42,6 +50,7 @@ def _targets(page: Page) -> list[Region]:
 
 
 def _system(cfg: Config, glossary: dict) -> str:
+    # 끝의 '한 줄 JSON': 들여쓴 JSON 은 빈칸과 줄바꿈도 토큰이라 답이 길어진다 (6쪽 2285 → 1568토큰)
     base = (
         f"당신은 {cfg.translate.source_lang} 만화를 {cfg.translate.target_lang}로 옮기는 전문 번역가다. "
         "주어진 원문은 한 페이지의 글자를 읽는 순서대로 나열한 것이다. 문맥을 살려 자연스러운 만화 대사체로 번역하라. "
@@ -56,50 +65,89 @@ def _system(cfg: Config, glossary: dict) -> str:
         "あっあっ, はぁはぁ, ふぅ…, はひ…, うおお…)은 filler 다. 이런 발성을 ok 로 두지 말라. "
         "다만 같은 あっ 이라도 무언가를 알아차리거나 부르거나 놀라 반응하는 것이 문맥상 분명하면 ok. "
         "원문이 OCR 오류나 잘림으로 뜻을 알 수 없으면 unclear(ko에는 최선의 추정). "
-        "각 항목을 같은 id로 돌려주고 JSON으로만 답하라."
+        "각 항목을 같은 id로 돌려주고, 줄바꿈과 들여쓰기 없는 한 줄 JSON으로만 답하라."
     )
     g = glossary_prompt(glossary)
     return base + ("\n\n" + g if g else "")
 
 
 def _prompt(regions: list[Region]) -> str:
-    lines = [f"[{r.id}] {r.text_ja}" for r in regions]
+    """번호는 영역 id 가 아니라 나열한 차례(0, 1, 2…)다. id 는 칸 순서와 어긋날 수 있는데, 뒤바뀐 번호(…5, 7, 6)로
+    보내면 두 말풍선에 걸친 문장의 내용을 옆 번호에 몰아 담았다(실측 한 쪽 25번: id 6번, 차례 0번)."""
+    lines = [f"[{i}] {r.text_ja}" for i, r in enumerate(regions)]
     hints = []
     for cat in ("narration", "label", "sfx"):
-        ids = [r.id for r in regions if r.category == cat]
+        ids = [i for i, r in enumerate(regions) if r.category == cat]
         if ids:
             hints.append(f"{_CAT_KO[cat]} 항목: {ids}")
     hint = ("\n(" + " / ".join(hints) + ". 나머지는 대사)") if hints else ""
-    return "다음 원문을 번역하라." + hint + "\n\n" + "\n".join(lines)
+    return ("다음 원문을 번역하라." + hint + "\n\n" + "\n".join(lines)
+            + '\n\ntranslations: {"id번호": {"ko": 번역, "note": 종류}} 꼴로, 번호마다 그 번호의 원문만 번역해 넣어라.')
 
 
-def _call(client, model: str, system: str, prompt: str) -> dict[int, tuple[str, str]]:
-    data: dict[str, Any] = client.chat_json(model, prompt, schema=_SCHEMA, system=system, num_ctx=8192)
-    out: dict[int, tuple[str, str]] = {}
-    for item in data.get("translations", []):
-        try:
-            out[int(item["id"])] = (str(item.get("ko", "")).strip(), str(item.get("note", "ok")))
-        except (KeyError, TypeError, ValueError):
-            continue
-    return out
+def _kinds_prompt(ids: list[int]) -> str:
+    return (
+        f"\n\nfree_kinds: 말풍선 밖에 있는 글자 {ids} 만 {{\"id번호\": 종류}} 꼴로 답하라.\n"
+        "  dialogue = 인물이 입으로 하는 말. 말풍선이 없어도 인사·감사·설명·권유하는 말투면 dialogue.\n"
+        "  narration = 인물의 속마음이나 상황 설명 서술.\n"
+        "  label = 누가 말하는 게 아닌 글자만. 인물 이름표, 작품·챕터 제목, 간판·표지판·화면 글자, 쪽 번호.\n"
+        "  sfx = 사물·동작의 효과음·의성어·의태어.\n"
+        "  문장이 길거나 말끝이 대화체면 label 이 아니다. 애매하면 dialogue."
+    )
 
 
-def translate_page(cfg: Config, client, page: Page, glossary: dict) -> None:
+def _numbered(data: Any) -> list[tuple[int, Any]]:
+    """{"id3": 값} 을 [(3, 값)] 으로. 답 형식을 강제하지 못하는 백엔드(gemini)가 [{id: 3, …}] 로 답해도 받는다."""
+    if isinstance(data, dict):
+        pairs = [(str(k).removeprefix("id"), v) for k, v in data.items()]
+    else:
+        pairs = [(str(d.get("id")), d) for d in data or [] if isinstance(d, dict)]
+    return [(int(k), v) for k, v in pairs if k.isdigit()]
+
+
+def _predict_limit(regions: list[Region], free: list[int]) -> int:
+    """답 길이 상한(토큰). 번역문은 원문 글자 수의 1~1.5배쯤이라 넉넉히 3배를 준다. 되풀이 폭주만 끊는다."""
+    return 300 + sum(40 + 3 * len(r.text_ja) for r in regions) + 15 * len(free)
+
+
+def _call(client, model: str, system: str, prompt: str, regions: list[Region], free: list[int]
+          ) -> tuple[dict[int, tuple[str, str]], dict[int, str]]:
+    """({번호: (번역, note)}, {번호: 종류}). 종류는 free 로 물은 말풍선 밖 글자 것만 온다."""
+    data: dict[str, Any] = client.chat_json(model, prompt, schema=_schema(len(regions), free), system=system,
+                                            num_ctx=8192, num_predict=_predict_limit(regions, free))
+    kinds = {i: str(v.get("kind", "") if isinstance(v, dict) else v) for i, v in _numbered(data.get("free_kinds"))}
+    out = {i: (str(v.get("ko", "")).strip(), str(v.get("note", "ok")))
+           for i, v in _numbered(data.get("translations")) if isinstance(v, dict)}
+    return out, {i: k for i, k in kinds.items() if i in free and k in _KIND["enum"]}
+
+
+def translate_page(cfg: Config, client, page: Page, glossary: dict, ask_kinds: bool = False,
+                   memory: StoryMemory | None = None) -> None:
+    """ask_kinds: 말풍선 밖 글자의 종류(대사/나레이션/라벨/효과음)도 같은 호출에서 묻는다.
+    memory: 앞쪽 대사와 이름표. 주면 번역할 글 앞에 붙인다."""
     regions = _targets(page)
     if not regions:
         return
     system = _system(cfg, glossary)
+    before = memory.prompt([r.text_ja for r in regions]) if memory is not None else ""
+    before = before + "\n\n" if before else ""
     models = [cfg.llm.translate_model] + [m for m in cfg.llm.translate_fallbacks if m != cfg.llm.translate_model]
     if cfg.llm.backend == "gemini":
         models = [cfg.llm.gemini_model]
 
     pending = list(regions)
     used: list[str] = []
+    kinds: dict[int, str] = {}
     for model in models:
         if not pending:
             break
         try:
-            result = _call(client, model, system, _prompt(pending))
+            free = [i for i, r in enumerate(pending) if r.kind == "free_text"] if ask_kinds else []
+            answer, got = _call(client, model, system,
+                                before + _prompt(pending) + (_kinds_prompt(free) if free else ""), pending, free)
+            # 답의 번호(나열한 차례)를 영역 id 로 되돌린다
+            result = {r.id: answer[i] for i, r in enumerate(pending) if i in answer}
+            kinds.update({r.id: got[i] for i, r in enumerate(pending) if i in got})
         except Exception as e:  # noqa: BLE001
             page.warnings.append(f"번역 호출 실패 ({model}): {e}")
             continue
@@ -137,6 +185,7 @@ def translate_page(cfg: Config, client, page: Page, glossary: dict) -> None:
             page.warnings.append(f"{model}: {len(still)}개 항목 거부/순화 감지, 다음 모델로 재시도")
         pending = still
 
+    apply_kinds(regions, kinds)
     for r in pending:
         r.refused = True
         if not r.text_ko:
