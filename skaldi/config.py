@@ -26,18 +26,23 @@ class DetectorCfg(BaseModel):
 
 
 class OcrCfg(BaseModel):
-    backend: str = "baberu"
-    baberu_repo: str = "genshiai-daichi/baberu-ocr"
+    backend: str = "hayai"              # hayai(Hayai + CharSpot 재확인) | llm
+    # Hayai 는 저장소의 파이썬 코드를 실행한다. 내용을 확인한 판으로 고정해 두고, 바꿀 때는 코드를 다시 확인한다
+    hayai_repo: str = "JustANormalTinkerer/hayai-ocr-v2.7-supernova"
+    hayai_revision: str = "d57661b3e03e3b60f2814a1c039b31e06091f8b0"
+    charspot_repo: str = "muscgab/manga-ocr-charspot-base"
+    charspot_revision: str = "7c923948cd77515fdec9c09c1d11d77ca318ac2c"
     crop_padding: int = 4
-    cross_check: bool = True            # 말풍선 밖 글자를 비전 모델로 한 번 더 읽어 OCR 환각을 거른다
-    cross_check_min: float = 0.2        # 두 읽기의 일치도가 이 값 미만이면 원본 유지(needs_review)
-    min_confidence: float = 0.8         # Baberu 확신도가 이보다 낮으면 말풍선 안 글자도 비전 모델로 다시 읽는다
-    vision_adopt: bool = True           # Baberu 가 헛읽었다고 보이면 비전 모델 판독으로 바꿔 번역한다
-    vision_adopt_min_chars: int = 3     # 비전 판독이 이보다 짧으면('嫌' 'ッ' 빈칸) 채택하지 않고 원본 유지
-    vision_consistency: float = 0.8     # 비전 판독을 두 번 해 이만큼 맞아야 채택(지어낸 판독은 매번 다르다)
-    oversized_ratio: float = 1.4        # 말풍선 글자가 페이지 중앙값의 이 배 이상 크면 확신도와 상관없이 비전 모델로 다시 읽는다
-    free_columns: bool = False          # 말풍선 밖 세로 글은 확신도와 상관없이 열마다 따로 읽는다(여러 열을 한 번에
-                                        # 224x224 로 줄여 읽으면 글자가 뭉개진다). 열 판독이 크게 못하면 통째 판독을 둔다
+    cross_check: bool = True            # 두 모델이 전혀 다르게 읽은 글자는 번역하지 않고 원본을 둔다
+    cross_check_min: float = 0.3        # 두 판독의 일치도가 이 값 미만이면 원본 유지(needs_review)
+    min_confidence: float = 0.8         # 일치도가 이보다 낮은 세로 글은 열마다 따로 읽어 본다
+    free_columns: bool = False          # 말풍선 밖 세로 글은 일치도와 상관없이 열마다 따로 읽어 본다
+
+    @field_validator("backend")
+    @classmethod
+    def _old_backend(cls, v: str) -> str:
+        """예전 설정 파일의 baberu 는 없어졌다. 지금 기본 모델로 읽는다."""
+        return "hayai" if v == "baberu" else v
 
 
 class LlmCfg(BaseModel):

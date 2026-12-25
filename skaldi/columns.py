@@ -1,7 +1,7 @@
 """세로쓰기 글자 덩어리를 열 단위로 나눈다.
 
 탐지기는 나란한 세로 열 여러 개(나레이션 3열 + 옆의 대사 1열)를 한 상자로 묶어 준다. 그대로 두면
-- Baberu 는 크롭을 224x224 로 줄여 읽는데, 열이 많고 긴 상자는 글자가 뭉개져 가짜 문장을 지어낸다
+- OCR 은 크롭을 정해진 크기로 줄여 읽는데, 열이 많고 긴 상자는 글자가 뭉개진다
 - 비전 모델도 긴 상자에서는 열 몇 개를 빠뜨리고 읽는다(test02 316쪽: 분홍 대사 한 열이 통째로 빠졌다)
 - 색이 다른 대사와 나레이션이 한 덩어리로 번역·지우기·렌더링된다
 
@@ -254,7 +254,7 @@ def merge_unquoted(page) -> None:
     색이 다른 열이 늘 다른 사람의 말은 아니다. test02 313쪽은 한 문장 안에서 이름·구절만 분홍으로
     강조했는데('美咲が一番嫌悪するはずの男…' 분홍 / 'なのに美咲は…' 검정), 색으로 나누니 한 문장이 세
     조각으로 따로 번역·배치됐다. 따로 두어야 하는 건 316쪽처럼 '美咲「あっ…♥」' 식의 대사 줄이다.
-    판독이 확정된 뒤(비전 채택 후)에 본다 — Baberu 는 이 대사를 'あはははっ…' 로 헛읽어 따옴표가 없었다.
+    판독이 확정된 뒤에 본다(헛읽으면 따옴표가 없어진다).
     조각 하나라도 원본 유지(needs_review)면 합치지 않는다. 헛읽은 문장이 멀쩡한 번역에 섞이면 안 된다."""
     groups: dict[int, list] = {}
     for r in page.regions:
@@ -280,6 +280,7 @@ def merge_unquoted(page) -> None:
         head = max(parts, key=lambda r: (r.box[2] - r.box[0]) * (r.box[3] - r.box[1]))
         keep = parts[0]
         keep.text_ja = "".join(r.text_ja for r in parts)
+        keep.ocr_alt = "".join(r.ocr_alt for r in parts)
         keep.box = [min(r.box[0] for r in parts), min(r.box[1] for r in parts),
                     max(r.box[2] for r in parts), max(r.box[3] for r in parts)]
         keep.cols = [c for r in parts for c in (r.cols or [])] or None

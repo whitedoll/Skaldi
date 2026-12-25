@@ -22,7 +22,7 @@ from .export import export_result
 from .frontmatter import find as find_frontmatter
 from .glossary import glossary_paths, load_glossary
 from .llm import TOKENS, make_client
-from .ocr import cross_check, crop_region, dots_over_strokes, fix_ja, make_ocr
+from .ocr import cross_check, crop_region, dots_over_strokes, make_ocr, ocr_agreement
 from .order import classify_styles, order_and_classify, pixel_style_check
 from .page import Page, Region
 from .progress import emit
@@ -287,19 +287,14 @@ class Pipeline:
                     return front
         return find_frontmatter(images, detect, self.cfg.frontmatter, first_is_cover)
 
-    def _read_columns(self, image: Image.Image, r: Region, ocr) -> tuple[str, float] | None:
-        """여러 열 세로 글자를 열마다 읽어 (이어 붙인 글, 글자 수 가중 확신도). 열이 하나뿐이면 None."""
+    def _read_columns(self, image: Image.Image, r: Region, ocr) -> tuple[str, str] | None:
+        """여러 열 세로 글자를 열마다 읽어 이어 붙인 (판독, 재확인 판독). 열이 하나뿐이면 None."""
         cols, g = measure_columns(image, r.box)
         if len(cols) < 2:
             return None
         r.cols = column_boxes(r.box, cols, g, image.width, image.height)
-        texts, weighted, total = [], 0.0, 0
-        for b in r.cols:
-            t, c = ocr.read_conf(image.crop(tuple(b)))
-            texts.append(t)
-            weighted += c * max(1, len(t))
-            total += max(1, len(t))
-        return "".join(texts), weighted / total
+        pairs = [ocr.read_pair(image.crop(tuple(b))) for b in r.cols]
+        return "".join(p[0] for p in pairs), "".join(p[1] for p in pairs)
 
     # ---- stages -------------------------------------------------------
     def analyze(self, src: Path, glossary: dict) -> Page:
@@ -354,21 +349,21 @@ class Pipeline:
         for r in page.regions:
             crop = crop_region(image, r.box, self.cfg.ocr.crop_padding)
             try:
-                if hasattr(ocr, "read_conf"):
-                    r.text_ja, conf = ocr.read_conf(crop)
-                    # 확신이 없고 세로로 긴 덩어리면 열마다 따로 읽어 본다. 224x224 로 줄이면 여러 열이
-                    # 뭉개지지만 한 열씩이면 Baberu 가 학습한 크기다
-                    # free_columns 면 말풍선 밖 세로 글은 확신도와 상관없이 열마다 읽는다. 통째 판독은 확신도가
-                    # 높아도 열을 빠뜨리거나 뭉갠 경우가 있어서, 열 판독이 확신도로 크게 밀리지 않으면 그쪽을 쓴다
+                if hasattr(ocr, "read_pair"):
+                    r.text_ja, r.ocr_alt = ocr.read_pair(crop)
+                    conf = ocr_agreement(r.text_ja, r.ocr_alt)
+                    # 두 판독이 어긋난 세로 글은 열마다 따로 읽어 보고, 더 잘 맞으면 그쪽을 쓴다.
+                    # free_columns 면 말풍선 밖 세로 글은 일치도와 상관없이 열마다 읽고, 크게 밀리지 않으면 쓴다
                     forced = self.cfg.ocr.free_columns and r.kind == "free_text"
                     if (forced or conf < self.cfg.ocr.min_confidence) and is_vertical_block(r.box):
                         by_col = self._read_columns(image, r, ocr)
-                        if by_col and (by_col[1] > conf or (forced and by_col[1] >= conf - 0.05)):
-                            r.text_ja, conf = by_col
+                        if by_col:
+                            col_conf = ocr_agreement(*by_col)
+                            if col_conf > conf or (forced and col_conf >= conf - 0.05):
+                                (r.text_ja, r.ocr_alt), conf = by_col, col_conf
                     r.ocr_conf = round(conf, 3)
                 else:
                     r.text_ja = ocr.read(crop)
-                r.text_ja = fix_ja(r.text_ja)
             except Exception as e:  # noqa: BLE001
                 page.warnings.append(f"OCR 실패 (id={r.id}): {e}")
             r.ocr_backend = ocr.name
@@ -378,7 +373,7 @@ class Pipeline:
         return image, page, layout_items
 
     def analyze_llm(self, image: Image.Image, page: Page, layout_items, glossary: dict) -> Page:
-        """LLM 으로 하는 뒷부분: 읽기 순서·분류·글꼴·교차검증·번역."""
+        """LLM 으로 하는 뒷부분: 읽기 순서·분류·글꼴·번역."""
         TOKENS.page = Path(page.source).name
         t2 = time.time()
         emit("stage", name="순서·분류")
@@ -395,14 +390,7 @@ class Pipeline:
             sub["글꼴"] = time.time() - ts
             # 번역 전에 글꼴 판정을 원문 획으로 보정한다 (번역 단계의 손글씨 효과음 판정이 이 값을 쓴다)
             pixel_style_check(np.array(image.convert("L")), page)
-            self._mark_layout_sfx(page, layout_items)     # 교차검증 전에: 효과음은 다시 읽을 필요가 없다
-            # Baberu 가 못 읽는 손글씨에서 지어낸 문장은 번역 전에 거른다 (LLM OCR 이면 같은 모델이라 의미 없음)
-            if self.cfg.ocr.cross_check and self.ocr.name == "baberu":
-                emit("stage", name="OCR 교차검증")
-                ts = time.time()
-                with TOKENS.scope(stage="교차검증"):
-                    cross_check(self.cfg, self.client, image, page)
-                sub["교차검증"] = time.time() - ts
+            self._mark_layout_sfx(page, layout_items)     # 아래 cross_check 전에: 효과음은 이미 원본을 둔다
             page.models["vision"] = self.cfg.llm.vision_model
         else:
             from .order import heuristic_order
@@ -413,6 +401,8 @@ class Pipeline:
                 r.render = r.kind == "bubble_text"
                 r.erase = "white" if r.render else "none"
             self._mark_layout_sfx(page, layout_items)
+        if self.cfg.ocr.cross_check:
+            cross_check(self.cfg, page)      # 지어낸 글은 번역 전에 거른다
         t3 = time.time()
 
         dots_over_strokes(image, page)       # 점으로 잘못 읽은 손글씨 효과음은 원본을 둔다

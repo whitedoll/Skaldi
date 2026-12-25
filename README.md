@@ -14,7 +14,7 @@
 | | 내용 |
 |---|---|
 | 그래픽카드 | NVIDIA, VRAM 12GB 이상 권장 (RTX 3080 Ti 12GB에서 개발·실측) |
-| 저장 공간 | 약 15GB (번역 모델 11GB + 나머지 모델 1.5GB + 파이썬 패키지) |
+| 저장 공간 | 약 15GB (번역 모델 11GB + 나머지 모델 1.9GB + 파이썬 패키지) |
 | [Ollama](https://ollama.com/download) | 번역·분류용. 설치 후 실행 중이어야 한다 |
 | 윈도우 | 아래 설치 스크립트는 Windows PowerShell 기준. macOS·Linux는 [수동 설치](#수동-설치) 참고 |
 
@@ -31,10 +31,10 @@ powershell -ExecutionPolicy Bypass -File scripts\setup.ps1
 1. `uv`(파이썬 환경 관리자)가 없으면 설치
 2. `uv sync` 로 파이썬 패키지 설치 (GUI 포함)
 3. `config.yaml` 에 적힌 Ollama 모델 내려받기 (약 12GB, 이미 있으면 건너뜀)
-4. 탐지·OCR·분할·LaMa 모델과 글꼴 내려받기 (약 1.5GB)
+4. 탐지·OCR·분할·LaMa 모델과 글꼴 내려받기 (약 1.9GB)
 5. GPU와 Ollama가 제대로 보이는지 점검
 
-> **상업적으로 쓰려면 먼저 확인할 것.** 기본으로 켜져 있는 분할 모델(koharu)은 학술·비상업 조건의 자료(Manga109)로 학습됐다. 상업 용도라면 `config.yaml` 의 `layout.enabled` 를 `false` 로 끈다. 모델별 조건은 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)에 있다.
+> **상업적으로 쓰려면 먼저 확인할 것.** 기본으로 켜져 있는 분할 모델(koharu)은 학술·비상업 조건의 자료(Manga109)로, 글자 판독 모델(Hayai·CharSpot)은 비상업 조건의 자료가 섞인 데이터로 학습됐다. 상업 용도라면 `config.yaml` 의 `layout.enabled` 를 `false` 로, `ocr.backend` 를 `llm` 으로 바꾼다(글자 판독이 느려지고 부정확해진다). 모델별 조건은 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)에 있다.
 
 선택 옵션:
 
@@ -127,7 +127,7 @@ output/
 
 중간 산출물은 실행 중에만 `output/.book_ko.work_xxxx/` 에 있다가 끝나면 지워진다. 실패하면 지우지 않고 두므로 `--export-only` 로 된 데까지 건질 수 있다.
 
-`--debug` 를 켜면(GUI 는 "디버그" 체크) 예전처럼 작업 폴더를 통째로 남긴다. LLM 이 쓴 토큰도 장마다·단계마다(순서·글꼴·교차검증·번역) 찍고, 호출 하나하나를 작업 폴더의 `tokens.csv` 에 남긴다(디버그가 아니어도 작업이 끝나면 합계 한 줄은 찍는다). 검수 탭, `--rerender`, `--export-only`, 내보내기 탭은 이렇게 남긴 작업 폴더가 있어야 쓸 수 있다.
+`--debug` 를 켜면(GUI 는 "디버그" 체크) 예전처럼 작업 폴더를 통째로 남긴다. LLM 이 쓴 토큰도 장마다·단계마다(순서·글꼴·번역) 찍고, 호출 하나하나를 작업 폴더의 `tokens.csv` 에 남긴다(디버그가 아니어도 작업이 끝나면 합계 한 줄은 찍는다). 검수 탭, `--rerender`, `--export-only`, 내보내기 탭은 이렇게 남긴 작업 폴더가 있어야 쓸 수 있다.
 
 ```
 output/
@@ -294,6 +294,7 @@ uv run python -m skaldi "book.zip" --config config_book.yaml
 - Gemini 백엔드(`--backend gemini`)는 번역 전용이다. 무료 등급은 입력이 구글 제품 개선에 쓰이고, 성인물 입력은 약관 위반이다.
 - 생성 렌더러(AnyText)는 글자 정확도가 Pillow보다 낮다. 비교용으로 둔 것이다.
 - 분할 모델(koharu)은 Manga109로 학습된 학술·비상업 용도 모델이다.
+- 글자 판독 모델 Hayai·CharSpot 은 Apache-2.0 으로 배포되지만 비상업 조건의 자료가 섞인 데이터로 학습됐다.
 - 지우기 모델 `lama_large` 가중치(dreMaz/AnimeMangaInpainting)는 MIT, 그 바탕인 LaMa 와 `skaldi/lama.py` 의 신경망 구조는 Apache-2.0 이다. 자세한 고지는 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
 
 ## 라이선스

@@ -1,7 +1,7 @@
 # 만화 번역 도구 설정. 경로는 프로젝트 루트 기준.
 
 paths:
-  models_dir: models            # 로컬로 내려받는 모델(Baberu OCR 등)
+  models_dir: models            # 로컬로 내려받는 모델(OCR 등)
   font: fonts/NanumSquareRoundB.ttf
   glossary: glossary.yaml       # 루트 용어집. 입력 폴더의 glossary.yaml이 있으면 병합(폴더 우선)
   output: output
@@ -14,25 +14,14 @@ detector:
   device: cuda
 
 ocr:
-  backend: baberu               # baberu | llm
-  baberu_repo: genshiai-daichi/baberu-ocr
+  backend: hayai                # hayai(Hayai 로 읽고 CharSpot 으로 재확인) | llm
   crop_padding: 4               # 글자 박스 크롭 여백(px)
-  # 말풍선 밖 글자는 비전 모델로 한 번 더 읽어 Baberu 결과와 비교한다. 검은 톤 위 흰 외곽선 손글씨처럼
-  # Baberu 가 못 읽는 글자에서 그럴듯한 가짜 문장(それは．．．ですが)을 지어내는 환각을 거른다.
+  # Hayai 와 CharSpot 이 전혀 다르게 읽은 글자는 글자가 아닌 그림이거나 알아볼 수 없는 손글씨다. 번역하지 않고
+  # 원본을 둔다. 실측 300조각: 맞게 읽은 글자는 일치도가 모두 0.5 이상, 그림은 대부분 0
   cross_check: true
-  cross_check_min: 0.2          # 일치도(0~1)가 이 값 미만이면 번역하지 않고 원본 유지 (실측: 정상 0.25~1.0, 환각 0~0.06)
-  # Baberu 가 스스로 확신하지 못한 판독(토큰 확률 평균)은 말풍선 안이라도 비전 모델로 다시 읽는다.
-  # 실측: 정상 판독 0.78~1.00(정상 작품 중앙값 1.00), 헛읽기 0.45~0.80. 0.8 이면 헛읽기의 96% 를 잡고
-  # 정상 작품에서 비전으로 넘어가는 건 3% 정도다
-  min_confidence: 0.8
-  vision_adopt: true            # 헛읽기로 보이면 비전 모델 판독으로 바꿔 번역한다 (false 면 예전처럼 원본 유지)
-  vision_adopt_min_chars: 3     # 비전 판독이 이보다 짧으면 채택하지 않는다
-  vision_consistency: 0.8       # 비전 판독을 여백을 달리해 두 번 읽어 이만큼 맞아야 채택. 손글씨 효과음에서
-                                # 비전 모델이 지어내는 문장('おはようございます')은 매번 달라진다
-  oversized_ratio: 1.4          # 말풍선 글자가 페이지 중앙값의 이 배 이상 크면 확신도와 상관없이 다시 읽는다
-                                # (큰 손글씨 신음에서 Baberu 가 문장을 높은 확신도로 지어낸다)
-  free_columns: false           # 말풍선 밖 세로 글은 확신도와 상관없이 열마다 따로 읽는다 (여러 열을 한 번에
-                                # 줄여 읽으면 뭉개진다). 열 판독이 확신도로 크게 밀리면 통째 판독을 둔다
+  cross_check_min: 0.3          # 두 판독의 일치도(0~1)가 이 값 미만이면 원본 유지
+  min_confidence: 0.8           # 일치도가 이보다 낮은 세로 글은 열마다 따로 읽어 보고, 더 잘 맞으면 그쪽을 쓴다
+  free_columns: false           # 말풍선 밖 세로 글은 일치도와 상관없이 열마다 따로 읽어 본다
 
 llm:
   backend: ollama               # ollama | gemini (gemini는 번역 전용)

@@ -36,6 +36,14 @@ FFCResNetGenerator 와 같은 구조)은 원본 LaMa 의 구조를 이 프로젝
 
 배포할 때는 Apache-2.0 전문(위 주소)을 함께 넣어야 한다.
 
+## 글자 판독 재확인 코드 (`skaldi/charspot.py`)
+
+전처리와 글자표 구성은 [manga-ocr-charspot](https://huggingface.co/muscgab/manga-ocr-charspot-base) 의 `core.py`,
+`backends/onnx.py` 에서 필요한 부분만 가져와 줄인 것이다.
+
+- 라이선스: Apache License, Version 2.0 (전문은 이 저장소의 LICENSE 와 같다)
+- 바꾼 점: 이미지 한 장씩만 받고, 글자별 상자·점수와 GPU 실행은 뺐다
+
 ## 쓰지 않은 것
 
 [manga-image-translator](https://github.com/zyddnys/manga-image-translator)(GPL-3.0)에도 같은 가중치를 불러오는
@@ -50,8 +58,9 @@ FFCResNetGenerator 와 같은 구조)은 원본 LaMa 의 구조를 이 프로젝
 |---|---|---|---|
 | [ogkalu/comic-text-and-bubble-detector](https://huggingface.co/ogkalu/comic-text-and-bubble-detector) | 말풍선·글자 탐지 | Apache-2.0 | |
 | [mayocream/koharu-layout-rfdetr-seg-2xl-1152](https://huggingface.co/mayocream/koharu-layout-rfdetr-seg-2xl-1152) | 글자·효과음 분할(기본 켜짐) | other(별도 조건) | **Manga109(학술·비상업)로 학습. 상업적으로 쓰지 말 것.** `layout.enabled: false` 로 끌 수 있다 |
-| [genshiai-daichi/baberu-ocr](https://huggingface.co/genshiai-daichi/baberu-ocr) | 글자 판독 | Apache-2.0 | |
-| [Gemma 4 26B-A4B](https://huggingface.co/unsloth/gemma-4-26B-A4B-it-GGUF) | 번역·판독 재확인(Ollama) | Apache-2.0 | |
+| [Hayai OCR v2.7](https://huggingface.co/JustANormalTinkerer/hayai-ocr-v2.7-supernova) | 글자 판독 | Apache-2.0 | **비상업 조건(CC BY-NC-SA)의 자료로 학습.** 상업적으로 쓰기 전에 확인할 것 |
+| [CharSpot base](https://huggingface.co/muscgab/manga-ocr-charspot-base) | 글자 판독 재확인 | Apache-2.0 | **비상업 조건(CC BY-NC-SA 4.0)의 자료가 학습에 들어 있다**(모델 저장소의 NOTICE.md) |
+| [Gemma 4 26B-A4B](https://huggingface.co/unsloth/gemma-4-26B-A4B-it-GGUF) | 번역·읽기 순서 판정(Ollama) | Apache-2.0 | |
 | [Qwen3-VL 30B-A3B](https://huggingface.co/Qwen/Qwen3-VL-30B-A3B-Instruct) | 표지 로고 위치(Ollama) | Apache-2.0 | |
 | [Qwen3.8 27B](https://huggingface.co/unsloth/Qwen3.8-27B-GGUF) | 손글씨 식자(Ollama) | Apache-2.0 | |
 | [tolgacangoz/anytext](https://huggingface.co/tolgacangoz/anytext) | 생성 렌더러(선택 기능) | Apache-2.0 | 함께 받는 anytext-controlnet 도 Apache-2.0 |

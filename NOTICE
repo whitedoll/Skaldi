@@ -7,4 +7,8 @@ skaldi/lama.py 의 신경망 구조는 LaMa 를 바탕으로 다시 쓴 것이�
 LaMa: https://github.com/advimman/lama
 Copyright 2021 Samsung Research, Apache License, Version 2.0
 
+skaldi/charspot.py 의 전처리는 manga-ocr-charspot 에서 가져와 줄인 것이다.
+manga-ocr-charspot: https://huggingface.co/muscgab/manga-ocr-charspot-base
+Apache License, Version 2.0
+
 글꼴, .agents/ 의 스킬, 내려받아 쓰는 모델은 각자의 라이선스를 따른다(THIRD_PARTY_NOTICES.md).

@@ -51,7 +51,8 @@ class Region(BaseModel):
     overflow: bool = False                    # 최소 크기에서도 넘침
     refused: bool = False                     # 번역 거부·순화 감지
     ocr_backend: str = ""
-    ocr_conf: float | None = None             # Baberu 토큰 확률 평균. 낮으면 헛읽기일 가능성이 크다
+    ocr_conf: float | None = None             # 두 OCR 판독의 일치도(0~1). 낮으면 헛읽기이거나 글자가 아니다
+    ocr_alt: str = ""                         # 재확인용 OCR(CharSpot)이 읽은 글
     notes: str = ""
 
     def w(self) -> int:

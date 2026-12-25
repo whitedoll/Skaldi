@@ -1,6 +1,6 @@
 """로컬 모델·코드·폰트를 미리 내려받는다 (파이프라인은 없으면 자동으로 받지만, 미리 받아 두면 빠르다).
 
-  python scripts/download_models.py            # 탐지기, Baberu OCR, 분할 모델, LaMa, 폰트, AnyText 코드
+  python scripts/download_models.py            # 탐지기, OCR(Hayai·CharSpot), 분할 모델, LaMa, 폰트, AnyText 코드
   python scripts/download_models.py --anytext  # AnyText 가중치까지 (약 2GB)
 """
 from __future__ import annotations
@@ -45,9 +45,10 @@ def main() -> None:
 
     snapshot_download(cfg.detector.repo, allow_patterns=["*.json", "*.safetensors"])
 
-    print("[Baberu OCR]")
-    snapshot_download(cfg.ocr.baberu_repo, local_dir=str(models / "baberu-ocr"),
-                      allow_patterns=["*.py", "*.json", "*.txt", "model.safetensors", "tokenizer/*"])
+    print("[OCR(Hayai·CharSpot)]")
+    from skaldi.ocr import ocr_model_dirs
+
+    ocr_model_dirs(cfg)                                 # 약 630MB + 180MB
 
     print("[말풍선·글자 분할(koharu)]")
     from huggingface_hub import hf_hub_download
