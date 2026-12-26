@@ -33,8 +33,8 @@ MAX_WAIT = 8 * 24 * 3600    # 이보다 오래 기다려야 하면(주간 한도
 SPEC_KEYS = ["paths_text", "out_root", "config_name", "renderer", "force", "rerender", "debug", "as_zip",
              "skip_front", "free_horizontal", "match_font", "review", "review_model", "vertical_text", "cover",
              "sfx", "letter_rounds", "claude_resume", "wait_limit", "skip_wordless",
-             "letter_local", "review_send"]
-# skip_wordless·letter_local 은 맨 뒤에 붙였다. 예전에 저장한 예약(값이 없음)은 기본값 True 로 돈다. review_send 는 없으면 설정 파일 값
+             "letter_local", "review_send", "polish_only"]
+# skip_wordless·letter_local 은 맨 뒤에 붙였다. 예전에 저장한 예약(값이 없음)은 기본값 True 로 돈다. review_send·polish_only 는 없으면 설정 파일 값
 
 
 def split_paths(text: str) -> list[str]:
@@ -83,7 +83,9 @@ def build_cmd(spec: dict[str, Any], targets: list[str], resume: bool = False) ->
         flags.append("--claude-resume")
     if spec.get("wait_limit"):
         flags.append("--claude-wait")
-    if review and spec.get("review_model"):
+    if spec.get("polish_only") is not None:
+        flags.append("--polish-only" if spec["polish_only"] else "--no-polish-only")
+    if (review or spec.get("polish_only")) and spec.get("review_model"):
         flags += ["--review-model", spec["review_model"]]
     if spec.get("review_send"):             # 표지도 이 값을 따르므로 검수를 꺼도 넘긴다
         flags += ["--review-send", spec["review_send"]]
@@ -293,6 +295,10 @@ def estimate_spec(spec: dict[str, Any]) -> dict[str, Any]:
     pages = [count_pages(t) for t in targets]
     out: dict[str, Any] = {"pages": sum(pages), "jobs": len(targets), "usd": 0.0, "pct": 0.0, "windows": 0,
                            "basis": "", "text": ""}
+    if spec.get("polish_only") and not spec.get("review") and not spec.get("cover"):
+        out["text"] = (f"{len(targets)}개 입력 · {sum(pages)}장 · 한 권 대사 다듬기만 — 책마다 한 번 호출"
+                       "(Claude sonnet 기준 대사 835개에 약 $0.19, 대사 수에 비례)")
+        return out
     if not spec.get("review") and not spec.get("cover"):
         out["text"] = f"{len(targets)}개 입력 · {sum(pages)}장 · Claude 단계 꺼짐 — 구독 사용량 없음"
         return out

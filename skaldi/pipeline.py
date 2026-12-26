@@ -752,7 +752,7 @@ class Pipeline:
             p.parent.mkdir(parents=True, exist_ok=True)
             p.write_text(json.dumps({"reason": Budget.reason(), "pages": {k: sorted(v) for k, v in sorted(left.items())}},
                                     ensure_ascii=False, indent=1), encoding="utf-8")
-            console.print(f"[yellow]! 검수·손글씨·표지 단계 {len(left)}장을 못 했습니다({Budget.reason() or ('작업이 끊김' if crashed else '한도 어림')}). "
+            console.print(f"[yellow]! 검수·대사 다듬기·손글씨·표지 단계 {len(left)}장을 못 했습니다({Budget.reason() or ('작업이 끊김' if crashed else '한도 어림')}). "
                           f"한도가 풀린 뒤 GUI '남은 AI 작업 이어서 하기'(CLI --claude-resume)로 이어서 할 수 있습니다: "
                           f"{', '.join(sorted(left))}[/yellow]")
         elif p.exists():
@@ -911,6 +911,8 @@ class Pipeline:
                     self._defer_letters(lt)
             else:
                 self._review_chunk(pages, renderers)
+        if self._polish_alone():
+            self._book.update(pages)                 # 책 끝에서 대사만 다듬는다(_polish_book)
         if alone:
             self._defer_letters(list(pages.items()))
 
@@ -1015,22 +1017,42 @@ class Pipeline:
                 self._letters.append((src, page))
 
     def _finish_book(self, images: list[Path], glossary: dict, renderers: list[str]) -> None:
-        """검수를 마친 뒤 한 권 단위로 하는 일. 대사를 먼저 다듬어야 손글씨를 다듬은 글로 한 번만 그린다."""
-        if self.cfg.review.enabled:
+        """모든 장이 끝난 뒤 한 권 단위로 하는 일. 대사를 먼저 다듬어야 손글씨를 다듬은 글로 한 번만 그린다."""
+        if self.cfg.review.enabled or self._polish_alone():
             self._polish_book(images, glossary, renderers)
         if self._letters:
             name = self.cfg.render.default if self.cfg.render.default in renderers else renderers[0]
             self._letter_book(self._letters, renderers, name)
             self._letters = []
 
+    def _polish_alone(self) -> bool:
+        """검수는 끄고 책 끝의 대사 다듬기만 하는 작업인가(review.polish_only)."""
+        rc = self.cfg.review
+        return rc.polish_only and not rc.enabled and self._resume is None
+
+    def _defer_polish(self, book: list[tuple[Path, Page]]) -> None:
+        """한도 때문에 못 한 다듬기를 이어서 하도록 남긴다. 이어서 할 때는 review 가 있는 장만 모으므로(앞장을 빼려고),
+        검수하지 않은 장에는 빈 기록을 적어 둔다."""
+        for src, page in book:
+            if page.review is None:
+                page.review = {}
+                page.save(self.json_path(src))
+        self._mark(book[0][0], "dialogue")
+
     def _polish_book(self, images: list[Path], glossary: dict, renderers: list[str]) -> None:
         """한 권 대사를 이어 읽고 말투·호칭·이름을 맞춘다(dialogue.py). 고친 장만 다시 그린다."""
         from . import dialogue
         from .providers import provider
-        from .review import available, blocked, budget_ok, usage_line
+        from .review import available, blocked, budget_ok, label, usage_line
 
         rc = self.cfg.review
+        alone = self._polish_alone()
         if not (rc.apply_fixes and provider(self.cfg) != "ollama" and available(self.cfg)):
+            if alone:                                 # 이것만 켠 작업이 말없이 지나가지 않게 이유를 알린다
+                why = ("review.apply_fixes 가 꺼져 있어" if not rc.apply_fixes else
+                       "로컬 모델로는 하지 않아(review.model 에 외부 모델을 고르세요)" if provider(self.cfg) == "ollama" else
+                       f"{label(self.cfg)} CLI 를 찾을 수 없어")
+                console.print(f"[yellow]! 대사 다듬기: {why} 건너뜁니다[/yellow]")
             return
         if self._resume is None and not self._book:
             return
@@ -1041,7 +1063,7 @@ class Pipeline:
             page = self._book.get(src)
             if page is None and src not in self._wordless and self.json_path(src).exists():
                 page = Page.load(self.json_path(src))
-            if page is not None and page.review is not None:     # 검수하지 않은 앞장은 뺀다
+            if page is not None and (page.review is not None or (alone and src in self._book)):     # 검수하지 않은 앞장은 뺀다
                 book.append((src, page))
         text = dialogue.script([(s.stem, p) for s, p in book])
         if len(book) < 2 or not text:
@@ -1053,7 +1075,7 @@ class Pipeline:
         ok, why = budget_ok(self.cfg, dialogue.estimate_usd(text))
         if not ok:
             console.print(f"[yellow]! 대사 다듬기: {escape(why)} — 건너뜁니다[/yellow]")
-            self._mark(book[0][0], "dialogue")
+            self._defer_polish(book)
             return
         emit("stage", name="대사 다듬기")
         console.print(f"[magenta]대사 다듬기: 한 권 {len(book)}장을 이어 읽습니다[/magenta]")
@@ -1062,7 +1084,7 @@ class Pipeline:
             console.print("  " + escape(usage_line(res.usage, dialogue.STAGE)), style="dim")
         if res.error:
             if blocked(self.cfg):
-                self._mark(book[0][0], "dialogue")
+                self._defer_polish(book)
             console.print(f"  [yellow]! 대사 다듬기 실패(번역은 그대로 둡니다): {escape(res.error)}[/yellow]")
             return
         if res.skipped:

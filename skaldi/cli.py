@@ -101,6 +101,9 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--review", action=argparse.BooleanOptionalAction, default=None,
                     help="그린 뒤 Claude CLI(claude -p)로 장마다 번역·깔끔함을 검수하고 고친 번역으로 다시 그린다. "
                          "장마다·작업 끝에 Claude 토큰과 금액(API 정가 기준)을 찍는다. 주지 않으면 설정 파일의 review.enabled")
+    ap.add_argument("--polish-only", action=argparse.BooleanOptionalAction, default=None,
+                    help="장마다 검수는 하지 않고, 책 끝에 한 권 대사를 --review-model 에 한 번 보내 말투·호칭·이름·흐름만 다듬는다"
+                         "(--review 를 켜면 늘 하므로 쓰이지 않는다). 주지 않으면 설정 파일의 review.polish_only")
     ap.add_argument("--sfx", action=argparse.BooleanOptionalAction, default=None,
                     help="효과음·신음 손글씨 변환: 원본으로 남긴 효과음·신음을 번역해 붓펜 손글씨로 다시 그린다"
                          "(--no-sfx 면 대사·나레이션만). 검수를 꺼도 --letter-local 이면 로컬 모델이 그린다. "
@@ -140,6 +143,8 @@ def main(argv: list[str] | None = None) -> int:
         cfg.set_match_font(args.match_font)
     if args.review is not None:
         cfg.review.enabled = args.review
+    if args.polish_only is not None:
+        cfg.review.polish_only = args.polish_only
     if args.review_model:
         cfg.review.model = args.review_model
     if args.review_send:

@@ -228,6 +228,8 @@ class ReviewCfg(BaseModel):
     send: Literal["auto", "text", "page"] = "text"   # 검수에 무엇을 보내나. text: 글자만, 판독이 의심되는 곳만 글자 조각
                                         # (review_text.py) | page: 페이지 그림도 | auto: Claude 는 page, 다른 CLI 는 text.
                                         # 로컬(ollama)은 밖으로 나가지 않으므로 늘 page. GUI '보내는 것', CLI --review-send
+    polish_only: bool = False           # enabled 가 꺼져 있어도 책 끝의 한 권 대사 다듬기(dialogue.py)만 model 에 맡긴다. 원문·번역
+                                        # 글만 한 번 보낸다. enabled 면 늘 다듬으므로 쓰이지 않는다. GUI '한 권 대사 다듬기만', CLI --polish-only
     max_crops: int = 4                  # text 일 때 장마다 그림 조각을 확인하는 곳의 상한(0 이면 조각도 안 보낸다)
     apply_fixes: bool = True            # 고친 번역을 반영해 다시 그린다. false 면 JSON(review)·로그에만 남긴다
     check_colors: bool = True           # 글자·외곽선 색이 원본과 눈에 띄게 다르면 원본 색으로 고친다

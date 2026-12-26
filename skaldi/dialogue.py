@@ -1,8 +1,9 @@
-"""한 권 대사 다듬기. 검수를 켜면 늘 한다. 검수가 다 끝난 뒤 한 권의 대사를 읽는 순서대로 모아 Claude 에 한 번 보낸다.
+"""한 권 대사 다듬기. 검수를 켜면 늘 하고, 검수를 꺼도 review.polish_only 면 한다.
+책의 모든 장이 끝난 뒤 대사를 읽는 순서대로 모아 review.model 에 한 번 보낸다.
 
 번역과 검수는 한 쪽씩 따로 하므로 쪽이 바뀌면 말투·호칭·이름 표기가 흔들린다. 그림 없이 글만 보내 싸다(67장 835개에 $0.19·68초).
 이름은 Claude 가 맞는 표기만 정하고 코드가 모두 바꾼다 — 고칠 곳을 하나씩 적게 하면 빠뜨렸다(10곳 중 2곳).
-말한 사람은 검수가 그림을 보며 적어 둔 것(page.review['speakers'])을 함께 준다."""
+말한 사람은 검수가 그림을 보며 적어 둔 것(page.review['speakers'])을 함께 준다(검수를 안 했으면 모두 '?')."""
 from __future__ import annotations
 
 import re
@@ -26,7 +27,7 @@ _SCHEMA = {"type": "object", "required": ["skip", "names", "characters", "fixes"
     "fixes": {"type": "array", "items": {"type": "object", "required": ["page", "id", "ko", "why"], "properties": {
         "page": {"type": "string"}, "id": {"type": "integer"}, "ko": {"type": "string"}, "why": {"type": "string"}}}}}}
 
-_PROMPT = """일본 만화 한 권의 {target} 번역을 처음부터 끝까지 이어 읽고 대사의 흐름을 다듬는다. 이미 한 쪽씩 따로 번역·검수했기 때문에,
+_PROMPT = """일본 만화 한 권의 {target} 번역을 처음부터 끝까지 이어 읽고 대사의 흐름을 다듬는다. {done} 때문에,
 쪽이 바뀌면 말투·호칭이 달라지거나 묻고 답하는 말이 어긋난 곳이 있을 수 있다.
 
 skip: 미성년으로 보이는 인물(고등학생 이하, 어린아이)이 성적인 장면에 나오는 작품이면 이유를 한 줄로 적고 나머지는 모두 빈 배열로 답한다.
@@ -37,10 +38,10 @@ skip: 미성년으로 보이는 인물(고등학생 이하, 어린아이)이 성
 2) characters: 주요 인물과 말투(누구에게 존댓말·반말을 쓰는지, 서로 부르는 호칭)를 한 줄씩 정리한다.
 3) fixes: 그 기준과 앞뒤 대사에 비추어 어색한 곳만 고친다.
    - 같은 인물의 말투·호칭이 앞뒤와 다른 곳, 묻고 답하는 말이 맞물리지 않는 곳, 문장이 여러 칸에 나뉘었는데 이어지지 않는 곳,
-     주어·대상을 앞뒤 문맥과 다르게 옮긴 곳, 직역투라 대화로 어색한 곳.
+     주어·대상을 앞뒤 문맥과 다르게 옮긴 곳, 직역투라 대화로 어색한 곳{wrong}.
    - 원문(ja)의 뜻·감정·수위는 바꾸지 않는다. 원문에 없는 내용을 보태지 않는다. 원문이 일부러 말투를 바꾼 곳은 그대로 둔다.
    - 말풍선에 들어가야 하니 지금 번역보다 두세 글자 넘게 길어지지 않게 한다.
-   - 원문은 판독기가 읽어 틀릴 수 있고, 말한 사람은 한 쪽만 보고 적은 짐작이다. 확실하지 않으면 고치지 않는다.
+   - 원문은 판독기가 읽어 틀릴 수 있고, 말한 사람은 {who}. 확실하지 않으면 고치지 않는다.
    - 취향 차이일 뿐인 것은 넣지 않는다. ko 에는 번역문만, why 는 20자 안팎으로 짧게.
 {glossary}
 형식: '## 쪽' 아래에 '번호 | 말한 사람 | 원문 | 지금 번역' 이 읽는 순서대로 있다. JSON 으로만 답한다.
@@ -129,7 +130,13 @@ def polish(cfg: Config, book: list[tuple[str, Page]], glossary: dict) -> Polishe
     from .review import call_model
 
     g = glossary_prompt(glossary)
-    text = _PROMPT.format(target=cfg.translate.target_lang, glossary=f"\n작품 용어집(반드시 따른다):\n{g}\n" if g else "",
+    # 검수를 거치지 않은 번역이면 오역도 함께 보게 하고, 말한 사람을 모른다고 알린다
+    reviewed = any("fixes" in (p.review or {}) for _, p in book)
+    text = _PROMPT.format(target=cfg.translate.target_lang,
+                          done="이미 한 쪽씩 따로 번역·검수했기" if reviewed else "한 쪽씩 따로 번역했고 검수는 하지 않았기",
+                          wrong="" if reviewed else ", 원문과 뜻이 분명히 다른 곳",
+                          who="한 쪽만 보고 적은 짐작이다" if reviewed else "적혀 있지 않으니(?) 원문의 말투와 앞뒤로 가린다",
+                          glossary=f"\n작품 용어집(반드시 따른다):\n{g}\n" if g else "",
                           lines=script(book))
     data, usage, err = call_model(cfg, [{"type": "text", "text": text}], _SCHEMA, model=cfg.review.model,
                                    effort=cfg.review.effort, timeout=max(900, cfg.review.timeout), page="(한 권)", stage=STAGE)

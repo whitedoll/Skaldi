@@ -100,6 +100,8 @@ cover:                          # 표지(첫 장) 제목 로고를 AI(cover.mode
 
 review:                         # AI 대사검수: 장마다 번역·깔끔함 검수, 끝에 한 권 대사 다듬기. GUI 'AI 대사검수' 체크, CLI --review
   enabled: false
+  polish_only: false            # enabled 를 꺼도 책 끝에 한 권 대사 다듬기만 아래 model 에 맡긴다(말투·호칭·이름·흐름. 대사가 그 회사로
+                                # 전송된다. 한 권에 한 번, 835개 대사에 약 $0.19). GUI '한 권 대사 다듬기만', CLI --polish-only
   model: sonnet                 # sonnet(장당 약 $0.08·30초, API 정가 기준) | opus(약 2배) | haiku
                                 # 다른 CLI 는 앞말을 붙인다: codex:gpt-5.6-luna | agy:gemini-4-neon-medium | ollama:모델
   send: text                    # 검수에 보내는 것: text(글자만, 의심되는 곳만 글자 조각) | page(페이지 그림도. 효과음·신음 변환,

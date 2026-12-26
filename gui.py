@@ -351,16 +351,16 @@ SEND_CHOICES = [("글자만 (의심되는 곳만 글자 조각)", "text"), ("페
                 ("자동 (Claude 는 페이지 그림, 다른 CLI 는 글자만)", "auto")]
 
 
-def config_toggles(config_name: str) -> tuple[bool, bool, bool, str, bool, bool, bool, int, bool, str]:
+def config_toggles(config_name: str) -> tuple[bool, bool, bool, str, bool, bool, bool, int, bool, str, bool]:
     """설정 파일의 (세로 글 가로쓰기, 원문 글꼴 따라가기, AI 대사검수, 검수 모델, 세로쓰기 허용, 표지 다시 그리기,
-    효과음·신음 번역, 식자 횟수, 손글씨 로컬, 검수에 보내는 것). 체크박스 처음 값으로 쓴다."""
+    효과음·신음 번역, 식자 횟수, 손글씨 로컬, 검수에 보내는 것, 한 권 대사 다듬기만). 체크박스 처음 값으로 쓴다."""
     try:
         c = load_config(ROOT / (config_name or "config.yaml"))
     except Exception:  # noqa: BLE001  (깨진 설정 파일이라도 화면은 뜨게)
-        return False, False, False, "sonnet", False, False, False, 1, True, "text"
+        return False, False, False, "sonnet", False, False, False, 1, True, "text", False
     return (c.render.free_vertical == "horizontal", c.render.match_font, c.review.enabled,
             c.review.model or "sonnet", c.render.vertical_text, c.cover.enabled, c.review.extras,
-            max(1, c.review.letter_rounds), c.review.letter_backend == "local", c.review.send)
+            max(1, c.review.letter_rounds), c.review.letter_backend == "local", c.review.send, c.review.polish_only)
 
 
 def model_choices():
@@ -652,7 +652,7 @@ def build() -> gr.Blocks:
                 wordless_cb = gr.Checkbox(label="대사 없는 뒷장 건너뛰기", value=True,
                                           info="책 절반 이후(wordless.after)에서 그림만·효과음만 있는 장은 "
                                                "번역·AI 대사검수 없이 원본을 둔다. 끄면 그런 장도 평소처럼 처리한다")
-            _fh, _mf, _rv, _rm, _vt, _cv, _sx, _lr, _ll, _sd = config_toggles("config.yaml")
+            _fh, _mf, _rv, _rm, _vt, _cv, _sx, _lr, _ll, _sd, _po = config_toggles("config.yaml")
             with gr.Row():
                 horiz_cb = gr.Checkbox(label="말풍선 밖 세로 글 가로쓰기", value=_fh,
                                        info="긴 세로 나레이션·대사를 원문 자리 근처에 가로로 쓰고 흰 외곽선 띠까지 지운다. "
@@ -668,6 +668,10 @@ def build() -> gr.Blocks:
                                         info="그린 뒤 고른 검수 모델로 장마다 오역·판독 오류를 고치고 (페이지 그림을 보낼 때) 덜 지운 자국을 경고로 남긴다. "
                                              "끝에는 한 권 대사를 이어 읽고 말투·호칭·이름 표기를 맞춘다. "
                                              "페이지 그림까지 보내면 장당 약 30초·$0.08(sonnet, API 정가 기준)이고, 글자만 보내면 덜 든다. 로그에 장마다·합계 토큰과 금액이 찍힌다")
+                polish_cb = gr.Checkbox(label="한 권 대사 다듬기만 (검수 없이)", value=_po,
+                                        info="AI 대사검수를 끈 채로, 번역이 끝나면 한 권의 원문·번역 글을 옆의 검수 모델에 한 번 보내 "
+                                             "말투·호칭·이름·흐름을 다듬는다(sonnet 으로 대사 835개에 약 $0.19). 그림은 보내지 않는다. "
+                                             "AI 대사검수를 켜면 늘 하므로 이 값은 쓰이지 않는다")
                 review_dd = gr.Dropdown([(f"Claude · {m}", m) for m in CLAUDE_MODELS]
                                         + ([] if _rm in CLAUDE_MODELS else [_rm]), value=_rm,
                                         label="검수 모델 (Claude · Codex · Antigravity)", allow_custom_value=True,
@@ -727,10 +731,10 @@ def build() -> gr.Blocks:
             up.upload(accept_upload, [up, path], path)
             out_btn.click(lambda cur: pick_out(cur), out_box, out_box, queue=False)
             toggles = [horiz_cb, font_cb, review_cb, review_dd, vert_cb, cover_cb, sfx_cb, letter_dd,
-                       letter_local_cb, send_dd]          # config_toggles 와 같은 순서
+                       letter_local_cb, send_dd, polish_cb]          # config_toggles 와 같은 순서
             spec_inputs = [path, out_box, cfg_name, renderer, force, rerender, debug_cb, zip_cb, front_cb,
                            horiz_cb, font_cb, review_cb, review_dd, vert_cb, cover_cb, sfx_cb, letter_dd, resume_cb,
-                           wait_cb, wordless_cb, letter_local_cb, send_dd]        # 순서는 runner.SPEC_KEYS 와 같다
+                           wait_cb, wordless_cb, letter_local_cb, send_dd, polish_cb]        # 순서는 runner.SPEC_KEYS 와 같다
             run_btn.click(run_pipeline, spec_inputs, [prog, log])
             est_btn.click(estimate_text, spec_inputs, est_box, queue=False)
             sched_btn.click(add_schedule, [when_box, until_box, *spec_inputs], [sched_msg, sched_tbl], queue=False)
