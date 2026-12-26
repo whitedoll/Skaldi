@@ -67,6 +67,27 @@ def normalize_ko(text: str) -> str:
     return _balance_quotes(t)
 
 
+# 문장부호 뒤에 홀로 붙은 촉음(止まれ．．．ッ). 앞에 가나가 있는 うっ・ぐっ 은 진짜 소리라 걸리지 않는다
+_LONE_SOKUON = re.compile(r"[.．…‥・,、，!！?？~〜～♥♡]\s*[っッ]+")
+_REAL_GRUNT = re.compile(r"(?:^|[^ぁ-んァ-ヶー一-鿿])[うぅぐくんウゥグクン]+[っッ]")    # まくってる 의 くっ 은 신음이 아니다
+_ADDED_GRUNT = re.compile(r"(?<=[.…,!?~♥♡])\s*[윽읏](?![가-힣])[,.…]*")
+
+
+def drop_sokuon_grunt(ja: str, ko: str) -> str:
+    """말끝을 세게 끊는 촉음을 신음 '윽' 으로 옮긴 것을 뺀다: 止まれ．．．ッ '멈춰... 윽' → '멈춰...!'.
+
+    한 권에서 っ·ッ 로 끝나는 대사 266곳 중 128곳에 붙었고, 검수는 거의 다 지웠다(268곳 중 4곳만 남음).
+    센 ッ 는 느낌표로 남기고 っ 는 그냥 뺀다. 원문에 うっ·ぐっ 같은 진짜 신음이 있으면 건드리지 않는다."""
+    if not _LONE_SOKUON.search(ja) or _REAL_GRUNT.search(ja):
+        return ko
+    out = _ADDED_GRUNT.sub("", ko).rstrip()
+    if out == ko or not re.search(rf"[{_HANGUL}]", out):    # 남는 말이 없으면(．．．ッ → '...윽') 그대로 둔다
+        return ko
+    if re.search(r"ッ[.．…!！?？♥♡]*$", ja) and not re.search(r"[!?~♥♡]$", out):
+        out += "!"
+    return out
+
+
 def leftover_kana(text: str) -> str:
     """정규화 뒤에도 남은 가나(있으면 그 글자들)."""
     return "".join(dict.fromkeys(_KANA.findall(text or "")))

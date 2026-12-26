@@ -7,7 +7,7 @@ from .config import Config
 from .glossary import glossary_prompt
 from .llm import looks_refused
 from .memory import StoryMemory
-from .normalize import leftover_cjk, normalize_ko
+from .normalize import drop_sokuon_grunt, leftover_cjk, normalize_ko
 from .ocr import OCR_MISMATCH
 from .order import apply_kinds, filler_allowed, sfx_allowed_in_bubble, sibling_sfx
 from .page import Page, Region
@@ -186,7 +186,7 @@ def translate_page(cfg: Config, client, page: Page, glossary: dict, ask_kinds: b
             if looks_refused(r.text_ja, ko):
                 still.append(r)
                 continue
-            r.text_ko = normalize_ko(ko)            # 「」·ｗ·ー·새어 나온 바이트 등 표기 정리
+            r.text_ko = drop_sokuon_grunt(r.text_ja, normalize_ko(ko))   # 「」·ｗ·ー 등 표기와 말끝에 덧붙은 '윽' 정리
             r.refused = False
             vision_sfx = r.notes == "vision:sfx"
             # 말풍선 안 글자는 번역 모델 혼자 sfx 라고 하면 믿지 않는다(웃음·대답을 효과음으로 볼 수 있어서).
