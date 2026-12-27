@@ -73,7 +73,7 @@ def _system(cfg: Config, glossary: dict) -> str:
 
 
 _SAID_END = re.compile(r"[。．.…‥!！?？♥♡〜～ーっッwWｗ]\s*$")
-_QUOTE_GOES_ON = re.compile(r"\s*(?:と|って|て|の|を|が|に|で|へ|も|や|な|だ|は(?!い))")    # 「はい」と言った
+_QUOTE_GOES_ON = re.compile(r"\s*(?:と|って|て|の|を|が|に|で|へ|も|や|な|だ|らし|みたい|じゃ|は(?!い))")    # 「はい」と言った
 
 
 def _split_quotes(text: str) -> list[str]:
@@ -81,13 +81,15 @@ def _split_quotes(text: str) -> list[str]:
 
     한 번호로 보내면 모델이 말마다 번호를 하나씩 써서, 뒤쪽 번역이 모두 옆 번호로 밀리고 끝의 대사는 사라졌다.
     문장 속 인용(彼は「はい」と言った)과 따옴표 안의 따옴표는 나누지 않는다. 판독이 『…」 처럼 짝을 틀리기도 해서
-    따옴표 종류는 따지지 않는다."""
+    따옴표 종류는 따지지 않는다. 여는 따옴표가 더 많으면 하나를 잘못 읽은 것이므로 겹따옴표로 세지 않는다(세면 뒤가
+    모두 한 덩어리가 되어 번역에서 끝의 말들이 빠졌다. Takeda SS 118쪽)."""
     cuts, depth = [], 0
+    nested = sum(text.count(c) for c in "「『") <= sum(text.count(c) for c in "」』")
     for i, c in enumerate(text):
         if c in "「『":
             if depth == 0 and i and (text[:i].rstrip()[-1:] in ("」", "』") or _SAID_END.search(text[:i])):
                 cuts.append(i)
-            depth += 1
+            depth = depth + 1 if nested else 1
         elif c in "」』":
             depth = max(0, depth - 1)
             if depth == 0 and not _QUOTE_GOES_ON.match(text[i + 1:]):
@@ -165,6 +167,7 @@ def _call(client, model: str, system: str, before: str, regions: list[Region], a
             notes = [note for _, note in got]
             note = next((n for n in ("unclear", "ok") if n in notes), notes[0])
             out[r.id] = (" ".join(ko for ko, _ in got), note)
+            r.said = [(slots[i].text_ja, normalize_ko(ko)) for i, (ko, _) in zip(mine, got)] if len(mine) > 1 else None
         said = [kinds[i] for i in mine if i in free and kinds.get(i) in _KIND["enum"]]
         if said:
             out_kinds[r.id] = "dialogue" if "dialogue" in said else said[0]

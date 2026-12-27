@@ -4,16 +4,17 @@
 (Takeda SS 8쪽 비교)는 원문의 1.2배쯤 되는 글자를 3~6줄 가로 덩어리로 만들어 근처의 빈 그림 위로 옮기고,
 한 상자에 여러 사람의 말이 들었으면 말마다 나눠 원문 색으로 쓴다. 여기서도 그렇게 한다:
 
-1. 상자의 원문 세로 열을 재고, 여러 사람의 말이면 말마다 나눠 어느 열의 말인지 짝짓는다(split_speech, _sources)
+1. 상자의 원문 세로 열을 재고, 여러 사람의 말이면 말마다 나눠 어느 열의 말인지 짝짓는다(_spoken, _sources)
 2. 말마다 글자 크기와 줄 수를 바꿔 가며 덩어리 모양 후보를 만든다(_shapes)
-3. 후보마다 페이지 전체에서 벌점이 가장 작은 자리를 찾는다: 다른 글자·효과음과 겹침, 칸을 벗어남, 복잡한 그림을
-   덮음, 원문 자리에서 멀어짐, 읽는 순서가 뒤집힘. 서로 자리를 비켜 가며 몇 차례 되풀이한다(place)
+3. 후보마다 페이지 전체에서 벌점이 가장 작은 자리를 찾는다: 다른 글자·효과음과 겹침, 칸을 벗어남, 복잡한 그림이나
+   얼굴을 덮음, 원문 자리에서 멀어짐, 읽는 순서가 뒤집힘. 서로 자리를 비켜 가며 몇 차례 되풀이한다(place)
 """
 from __future__ import annotations
 
 import math
 import re
 from dataclasses import dataclass, field
+from difflib import SequenceMatcher
 
 import cv2
 import numpy as np
@@ -27,6 +28,9 @@ from .textfit import balance_lines, text_width, wrap
 LINE = 1.2              # 줄 간격(글자 크기 배)
 WORK = 720              # 자리는 긴 변을 이만큼 줄인 지도에서 찾는다(px)
 EDGE, STEP = 3, 3        # 줄인 지도에서 페이지 가장자리 여백과 훑는 간격(칸)
+FACE = 3.0              # 얼굴 하나를 다 덮을 때의 벌점. 원문이 이미 덮고 있던 얼굴이라도 깎아 주지 않는다
+COLUMN = 0.7            # 원문에서 왼쪽 옆 열이던 글이 앞 글보다 위에서 시작할 때 뒤집힘 벌점의 이 배만 준다
+UNEVEN = 4.0            # 한 상자의 말들끼리 크기가 다를 때의 벌점(원문 글자 크기 배수의 차이마다)
 SHRINK = (1.0, 0.92, 0.84, 0.76, 0.68)      # 목표 크기의 이 배까지 줄여 본다
 FLAT = 0.6              # 글자에서 떨어진 자리의 이만큼이 밝은 무채색이면 진짜 말풍선으로 본다
 
@@ -121,6 +125,32 @@ def split_speech(ja: str, ko: str) -> list[str]:
     return out or [ko]
 
 
+def _spoken(r: Region) -> list[tuple[int, str]]:
+    """[(원문 길이, 번역)] 말마다. 번역할 때 나눈 자리(r.said)를 지금 번역문에서 찾는다.
+
+    번역문은 나중에 다듬기·검수로 바뀔 수 있으므로 나눈 자리를 글자 맞대기로 옮기고 가까운 띄어쓰기에 맞춘다.
+    나눈 기록이 없거나 글이 많이 달라졌으면 따옴표를 보고 나눈다(split_speech)."""
+    ko = r.text_ko.strip()
+    if r.said and len(r.said) > 1:
+        old = " ".join(k for _, k in r.said)
+        sm = SequenceMatcher(None, old, ko, autojunk=False)
+        spaces = [i for i, c in enumerate(ko) if c == " "]
+        cuts, at = [0], -1
+        if sm.ratio() >= 0.6 and spaces:
+            ops = sm.get_opcodes()
+            for _, k in r.said[:-1]:
+                at += len(k) + 1                    # 이 말 뒤의 띄어쓰기 자리
+                a1, a2, b1, b2 = next((a1, a2, b1, b2) for _, a1, a2, b1, b2 in ops if a1 <= at < a2)
+                here = b1 + (at - a1) * (b2 - b1) / (a2 - a1)
+                cut = min(spaces, key=lambda s: abs(s - here))
+                if abs(cut - here) <= 4 and cut > cuts[-1]:
+                    cuts.append(cut)
+        if len(cuts) == len(r.said):
+            return [(len(re.sub(r"[．…]+", "…", ja)), ko[a:b].strip())
+                    for (ja, _), a, b in zip(r.said, cuts, [*cuts[1:], len(ko)])]
+    return [(len(t), t) for t in split_speech(r.text_ja, ko)]
+
+
 def _bare(t: str) -> str:
     """통째로 감싼 큰따옴표를 벗긴다. 말풍선 밖 대사에 따옴표를 남기지 않는 것이 한국어 식자 관행이다."""
     t = " ".join(t.split())
@@ -148,11 +178,15 @@ def _sources(r: Region, img: np.ndarray) -> list[Piece] | None:
     x0, y0 = max(0, r.box[0]), max(0, r.box[1])
     cols, g = find_columns(img[y0:r.box[3], x0:r.box[2]])
     cols = sorted((c for c in cols if c.n >= 2), key=lambda c: -c.peak)
+    if r.dashed and cols:
+        cols = [max(cols, key=lambda c: c.n)]       # 한 줄짜리 제목이다
     if not cols or g <= 0:
         return None
     # 열 사이 틈에 비친 그림이 가짜 열로 잡힌다. 이웃과의 간격이 보통의 0.75배도 안 되면 조각이 적은 쪽을 뺀다
     if len(cols) > 2:
-        usual = float(np.median([a.x2 - a.x1 for a in cols])) * 1.2
+        # 촘촘한 글은 글자 폭으로 어림한 간격이 실제보다 넓어 짧은 진짜 열이 빠졌다(Takeda SS 117쪽). 잰 간격으로도 묶는다
+        usual = min(1.2 * float(np.median([a.x2 - a.x1 for a in cols])),
+                    1.25 * float(np.median([a.peak - b.peak for a, b in zip(cols, cols[1:])])))
         for c in sorted(cols, key=lambda c: c.n)[:len(cols) // 3]:
             if any(o is not c and o.n > c.n and abs(o.peak - c.peak) < 0.75 * usual for o in cols):
                 cols = [o for o in cols if o is not c]
@@ -169,20 +203,28 @@ def _sources(r: Region, img: np.ndarray) -> list[Piece] | None:
                                       x0 + max(c.x2 for c in cs), y0 + max(c.y2 for c in cs)],
                      size, list(fill) if ok else None)
 
-    parts = split_speech(r.text_ja, r.text_ko)
+    if r.dashed:
+        return [piece(f"― {_bare(r.text_ko)} ―", cols)]
+    said = _spoken(r)
+    parts = [t for _, t in said]
     if len(parts) < 2 or len(cols) < len(parts):
         return [piece(r.text_ko, cols)]
     # 글 길이에 비례해 열을 나누고, 글자 색이 바뀌는 곳이 가까우면 거기로 옮긴다(말하는 사람이 바뀌면 색도 바뀐다)
-    ends = np.cumsum([len(p) for p in parts]) / sum(len(p) for p in parts)
+    ends = np.cumsum([n for n, _ in said]) / sum(n for n, _ in said)
     ln = np.cumsum([c.y2 - c.y1 for c in cols], dtype=float)
     ln /= ln[-1]
     change = [i for i in range(1, len(cols)) if np.linalg.norm(np.subtract(cols[i].rgb, cols[i - 1].rgb)) > 60]
+    raw = [int(np.argmin(np.abs(ln - e))) + 1 for e in ends[:-1]]
+    # 색이 바뀌는 곳마다 가장 가까운 경계 하나만 옮긴다. 경계마다 고르게 하면 같은 색인 두 말 사이가 옆 말의 색 경계를
+    # 먼저 차지해, 뒷말이 다음 사람의 색이 된다(Takeda SS 117쪽: 검은 독백이 파랗게 나왔다)
+    snap: dict[int, int] = {}
+    for x in change:
+        k = min(range(len(raw)), key=lambda k: abs(raw[k] - x))
+        if abs(raw[k] - x) <= 2 and (k not in snap or abs(raw[k] - x) < abs(raw[k] - snap[k])):
+            snap[k] = x
     cuts = [0]
-    for k in range(len(parts) - 1):
-        c = int(np.argmin(np.abs(ln - ends[k]))) + 1
-        near = [x for x in change if abs(x - c) <= 2 and x > cuts[-1]]
-        c = min(near, key=lambda x: abs(x - c)) if near else c
-        cuts.append(int(np.clip(c, cuts[-1] + 1, len(cols) - (len(parts) - 1 - k))))
+    for k, c in enumerate(raw):
+        cuts.append(int(np.clip(snap.get(k, c), cuts[-1] + 1, len(cols) - (len(parts) - 1 - k))))
     cuts.append(len(cols))
     return [piece(t, cols[a:b]) for t, a, b in zip(parts, cuts, cuts[1:])]
 
@@ -237,7 +279,7 @@ def _mean(t: np.ndarray, w: int, h: int) -> np.ndarray:
 class _Maps:
     """줄인 페이지 지도: 못 쓰는 자리, 복잡한 그림, 새로 덮는 그림, 칸."""
 
-    def __init__(self, clean: Image.Image, page: Page, ours: list[Piece]):
+    def __init__(self, clean: Image.Image, page: Page, ours: list[Piece], faces=()):
         self.W, self.H = page.width, page.height
         self.s = s = max(1.0, max(self.W, self.H) / WORK)
         self.w, self.h = int(self.W / s), int(self.H / s)
@@ -268,6 +310,13 @@ class _Maps:
                     self.panels.append((m, float(m.sum())))
         self.detail = _integral(np.where(fresh > 0, detail, 0.35 * detail))
         self.fresh, self.hard = _integral(fresh), _integral(hard)
+        # 창 안의 합이 '얼굴마다 덮은 비율' 의 합이 되게 얼굴 넓이로 나눠 둔다(작은 얼굴도 큰 얼굴만큼 무겁다)
+        self.face = None
+        if faces:
+            m = np.zeros((self.h, self.w), np.float32)
+            for x1, y1, x2, y2 in ([int(b / s) for b in f] for f in faces):
+                m[y1:y2 + 1, x1:x2 + 1] += 1 / ((x2 + 1 - x1) * (y2 + 1 - y1))
+            self.face = _integral(m)
         self.panel_int: dict[int, np.ndarray] = {}
 
     def _fill(self, m: np.ndarray, box, v: float, grow: int = 0) -> None:
@@ -294,12 +343,16 @@ class _Maps:
         return self.panel_int[i]
 
 
-def _order_bad(X, Y, w: float, h: float, other: tuple, after: bool):
+def _order_bad(X, Y, w: float, h: float, other: tuple, after: bool, how: str = ""):
     """놓을 자리(X, Y, w, h)가 이웃 글과 읽는 순서를 뒤집는가. after: 이 글이 other 다음에 읽힌다.
 
     가로로 쓴 한국어는 위에서 아래로 읽는다. 다만 원문이 오른쪽에서 왼쪽으로 흐르므로 왼쪽으로 비켜난 다음 글은
     앞 글과 나란히 시작해도 된다. 뒤집힘: 다음 글의 가운데가 더 위에 있거나(왼쪽이면 윗변이 더 위일 때만),
-    나란한데 오른쪽에 있다."""
+    나란한데 오른쪽에 있다.
+
+    how: "stack" 이면 한 상자에서 나온 말이라 나란히 놓여도 뒤집힘이다(왼쪽에 놓인 뒷말이 먼저 읽힌다).
+    "column" 이면 원문에서 왼쪽 옆 열로 넘어간 글이라, 왼쪽에서 앞 글보다 위에 시작해도
+    벌점을 COLUMN 배만 준다. "above" 는 원문에서부터 왼쪽 위에 있던 글이라 그 벌점이 아예 없다. 돌려주는 값은 뒤집힌 정도(0~1)다."""
     ox1, oy1, ox2, oy2 = other
     if after:                                       # 이 글이 다음 글
         nx1, ny1, nx2, ny2, px1, py1, px2, py2 = X, Y, X + w, Y + h, ox1, oy1, ox2, oy2
@@ -309,7 +362,10 @@ def _order_bad(X, Y, w: float, h: float, other: tuple, after: bool):
     left = nx2 <= px1 + 0.15 * (px2 - px1)
     rows = np.minimum(ny2, py2) - np.maximum(ny1, py1) > 0.3 * np.minimum(ny2 - ny1, py2 - py1)
     right = nx1 + nx2 > px1 + px2
-    return (higher & ~left) | (left & (ny1 < py1 - 0.1 * (py2 - py1))) | (rows & right)
+    if how in ("column", "above"):
+        return np.maximum(1.0 * ((higher & ~left) | (rows & right)), (COLUMN if how == "column" else 0.0) * (left & (ny1 < py1 - 0.1 * (py2 - py1))))
+    bad = (higher & ~left) | (left & (ny1 < py1 - 0.1 * (py2 - py1))) | (rows & right)
+    return bad | rows if how == "stack" else bad
 
 
 def _reading_order(regions: list[Region]) -> list[Region]:
@@ -324,7 +380,7 @@ def _reading_order(regions: list[Region]) -> list[Region]:
 
 
 def place(clean: Image.Image, original: Image.Image, page: Page, regions: list[Region], font: str,
-          fallback: str | None, grow: float) -> list[Piece]:
+          fallback: str | None, grow: float, faces=()) -> list[Piece]:
     """regions 의 번역문을 놓을 자리. 열을 못 재거나 놓을 곳이 없는 영역은 결과에서 빠진다(예전 방식으로 그린다)."""
     img = np.asarray(original.convert("RGB"))
     pieces: list[Piece] = []
@@ -344,7 +400,7 @@ def place(clean: Image.Image, original: Image.Image, page: Page, regions: list[R
     pieces = [p for p in pieces if id(p.region) not in lost]
     if not pieces:
         return []
-    maps = _Maps(clean, page, pieces)
+    maps = _Maps(clean, page, pieces, faces)
     # 한 상자에서 나온 말들은 같은 칸의 글이다(013쪽: 상자가 두 칸에 걸쳐 마지막 말만 옆 칸 글이 되어 맨 위로 올라갔다)
     panel = [maps.panel_of(p.region.box) for p in pieces]
     s, gap = maps.s, max(6, int(0.3 * med))
@@ -353,7 +409,7 @@ def place(clean: Image.Image, original: Image.Image, page: Page, regions: list[R
         """원문에서 가까이 있던 글끼리만 순서를 따진다."""
         dx = max(a.box[0], b.box[0]) - min(a.box[2], b.box[2])
         dy = max(a.box[1], b.box[1]) - min(a.box[3], b.box[3])
-        return dx < 0.2 * page.width and dy < 0.1 * page.height
+        return dx < 0.25 * page.width and dy < 0.1 * page.height
 
     # 칸을 아는 글은 칸 안에서 옮긴다. 칸을 모르면(칸을 담지 않은 옛 분할 저장본, 칸 밖 글) 옆 칸으로 넘어가도 알 수 없으므로
     # 원문 자리 바로 곁에만 둔다(nashio 3권 011쪽: '하지만...' 이 위 칸으로 올라갔다)
@@ -364,6 +420,18 @@ def place(clean: Image.Image, original: Image.Image, page: Page, regions: list[R
         if not 0 < abs(j - i) <= 2 or panel[j] != panel[i] or not close(pieces[i], pieces[j]):
             return 0.0
         return 3.0 if pieces[i].region is pieces[j].region else 2.0
+
+    def how(i: int, j: int) -> str:
+        """두 글(i 가 앞)의 순서를 어떻게 따질지(_order_bad)."""
+        a, b = pieces[i].region, pieces[j].region
+        if a is b:
+            return "stack"
+        if b.box[2] > a.box[0] + 0.15 * a.w():
+            return ""
+        down, near = b.box[1] - a.box[1], 0.15 * min(a.h(), b.h())      # 뒤 글이 원문에서 얼마나 아래에서 시작하나
+        return "above" if down <= -near else "column" if down < near else ""
+
+    limit = [1.0] * len(pieces)         # 글마다 쓸 수 있는 가장 큰 크기(목표 크기의 배)
 
     cache: dict[int, list[tuple]] = {}
 
@@ -384,6 +452,8 @@ def place(clean: Image.Image, original: Image.Image, page: Page, regions: list[R
             dist = np.hypot((px + w / 2 - cx) / page.width, 0.8 * (py + h / 2 - cy) / page.height)
             cost = bad + 12 * _mean(maps.hard, sw, sh) + 2.4 * _mean(maps.detail, sw, sh)
             cost += 0.45 * _mean(maps.fresh, sw, sh)
+            if maps.face is not None:
+                cost += FACE * _mean(maps.face, sw, sh) * (sw * sh)
             # 원문 자리에서 멀리 가지 않는다
             cost += 2.6 * dist + (14 if k is not None else 40) * np.maximum(0, dist - leash[i])
             if k is not None:
@@ -403,7 +473,7 @@ def place(clean: Image.Image, original: Image.Image, page: Page, regions: list[R
             if j != i and q.at:
                 maps._fill(occ, q.at, 1, grow=gap)
         occ_i = _integral(occ)
-        links = [(q.at, j < i, linked(i, j)) for j, q in enumerate(pieces) if q.at and linked(i, j)]
+        links = [(q.at, j < i, linked(i, j), how(min(i, j), max(i, j))) for j, q in enumerate(pieces) if q.at and linked(i, j)]
         # 처음 놓을 때 뒤따를 말들이 아래에 들어갈 높이를 남겨 둔다
         need = 0.0
         if reserve and panel[i] is not None:
@@ -414,11 +484,13 @@ def place(clean: Image.Image, original: Image.Image, page: Page, regions: list[R
             floor = maps.panel_bottom(panel[i])
         found = None
         for (size, lines, w, h, _), (sw, sh, px, py, alone) in zip(p.shapes, grids(i)):
+            if size > limit[i] * grow * p.glyph + 0.5:
+                continue
             cost = alone + 25 * _mean(occ_i, sw, sh)
             if need:
                 cost += 4 * np.clip(1 - (floor - py - h) / need, 0, 1)
-            for at, after, weight in links:
-                cost += weight * _order_bad(px, py, w, h, at, after)
+            for at, after, weight, rule in links:
+                cost += weight * _order_bad(px, py, w, h, at, after, rule)
             k = np.unravel_index(int(np.argmin(cost)), cost.shape)
             if found is None or cost[k] < found[0]:
                 x, y = int(px[0, k[1]]), int(py[k[0], 0])
@@ -432,15 +504,18 @@ def place(clean: Image.Image, original: Image.Image, page: Page, regions: list[R
             _, p.size, p.lines, p.at, p.cost = f
         return p.at != was
 
-    def flipped(i: int, j: int) -> bool:
-        """순서를 따질 두 글(i 가 앞)이 뒤집혀 놓였는가."""
+    def flipped(i: int, j: int) -> float:
+        """순서를 따질 두 글(i 가 앞)이 뒤집혀 놓인 정도(0~1)."""
         a, b = pieces[i], pieces[j]
-        return bool(a.at and b.at and linked(i, j)
-                    and _order_bad(b.at[0], b.at[1], b.at[2] - b.at[0], b.at[3] - b.at[1], a.at, True))
+        return float(bool(a.at and b.at and linked(i, j))
+                     and _order_bad(b.at[0], b.at[1], b.at[2] - b.at[0], b.at[3] - b.at[1], a.at, True, how(i, j)))
 
     def total() -> float:
         """페이지 전체의 벌점: 글마다의 벌점 + 뒤집힌 순서 + 서로 겹친 넓이."""
         t = sum(p.cost if p.at else 50.0 for p in pieces)
+        for ks in groups:                               # 한 상자의 말들은 크기가 같아야 한다
+            ms = [pieces[k].size / pieces[k].glyph for k in ks if pieces[k].at]
+            t += UNEVEN * (max(ms) - min(ms)) if ms else 0.0
         for i, a in enumerate(pieces):
             for j in range(i + 1, len(pieces)):
                 b = pieces[j]
@@ -454,6 +529,8 @@ def place(clean: Image.Image, original: Image.Image, page: Page, regions: list[R
         return t
 
     n = len(pieces)
+    groups = [ks for r in {id(p.region): p.region for p in pieces}.values()
+              if len(ks := [k for k in range(n) if pieces[k].region is r]) > 1]
 
     def solve(order: list[int], reserve: bool) -> tuple[float, list[tuple]]:
         for p in pieces:
@@ -471,6 +548,28 @@ def place(clean: Image.Image, original: Image.Image, page: Page, regions: list[R
     if (any(flipped(i, j) for i in range(n) for j in range(i + 1, min(n, i + 3)))
             or any(p.at and p.size < 0.85 * grow * p.glyph for p in pieces)):
         done = min([done, solve(list(range(n)), True), solve(list(range(n))[::-1], False)], key=lambda d: d[0])
+    # 먼저 놓은 말이 자리를 다 쓰면 나머지만 작아지거나 옆으로 밀린다(118쪽). 그런 상자는 말들을 함께 줄여서도 풀어 본다
+    for ks in groups:
+        got = [done[1][k] for k in ks]
+        ms = [g[0] / (grow * pieces[k].glyph) for k, g in zip(ks, got) if g[2]]
+        mixed = any(
+            a[2] and b[2] and _order_bad(b[2][0], b[2][1], b[2][2] - b[2][0], b[2][3] - b[2][1], a[2], True, "stack")
+            for a, b in zip(got, got[1:]))
+        if ms and not mixed and min(ms) >= 0.9 and max(ms) - min(ms) <= 0.1:
+            continue
+        # 크기를 맞추려고 가장 작던 말까지 더 줄이지는 않는다(016쪽). 순서를 바로잡을 때만 허락한다
+        least = 0.0 if mixed or not ms else min(ms) - 0.01
+        kept = 1.0
+        for m in SHRINK[1:]:
+            for k in ks:
+                limit[k] = m
+            for reserve in (False, True):
+                d = solve(list(range(n)), reserve)
+                small = min((d[1][k][0] / (grow * pieces[k].glyph) for k in ks if d[1][k][2]), default=0.0)
+                if d[0] < done[0] and small >= least:
+                    done, kept = d, m
+        for k in ks:
+            limit[k] = kept
     for p, d in zip(pieces, done[1]):
         p.size, p.lines, p.at, p.cost = d
     lost = {id(p.region) for p in pieces if not p.at}

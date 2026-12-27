@@ -10,6 +10,7 @@ from PIL import Image, ImageDraw
 from ..columns import glyph_size, is_vertical_block, measure
 from ..config import Config
 from ..erase import poly_mask, region_target_box
+from ..faces import FaceFinder, face_model_path
 from ..normalize import normalize_ko
 from ..page import Page, Region
 from ..placement import LINE, place
@@ -42,6 +43,7 @@ class PillowRenderer:
 
     def __init__(self, cfg: Config):
         self.cfg = cfg
+        self.face_finder: FaceFinder | bool | None = None      # 처음 쓸 때 연다. 못 열면 False
         self.font_path = str(cfg.abs(cfg.paths.font))
         # 손글씨 폰트에 없는 기호(♥ 〜 …)를 대신 그릴 폰트
         fb = cfg.render.fonts.get("fallback") or str(cfg.paths.font)
@@ -124,12 +126,25 @@ class PillowRenderer:
             self._draw_region(img, r, page, base, minimum, cap=cap)
         return img
 
+    def _faces(self, original: Image.Image, page: Page) -> list[list[int]]:
+        """피해 놓을 얼굴 상자. 모델을 못 받거나 못 열면 경고만 남기고 얼굴을 모르는 채로 놓는다."""
+        if not self.cfg.render.avoid_faces or self.face_finder is False:
+            return []
+        try:
+            if self.face_finder is None:
+                self.face_finder = FaceFinder(face_model_path(self.cfg))
+            return self.face_finder.find(original)
+        except Exception as e:
+            self.face_finder = False
+            page.warnings.append(f"얼굴 찾기를 건너뜀: {e}")
+            return []
+
     def _draw_free(self, img: Image.Image, clean: Image.Image, original: Image.Image, page: Page,
                    todo: list[Region]) -> list[Region]:
         """말풍선 밖 대사·나레이션을 근처 빈자리에 가로 덩어리로 그린다(placement.py). 예전 방식으로 그릴 나머지를 돌려준다."""
         # 여러 열에 걸친 긴 글은 라벨로 분류됐어도 대사다(014쪽: 대사 가운데 세 열만 라벨로 남아 따로 놀았다)
         free = [r for r in todo if r.kind == "free_text"
-                and (r.category in ("dialogue", "narration") or r.category == "label" and is_vertical_block(r.box)
+                and (r.category in ("dialogue", "narration") or r.dashed or r.category == "label" and is_vertical_block(r.box)
                      and r.w() > 0.035 * page.width and len(r.text_ja) >= 16)
                 and r.writing in ("auto", "hcols") and not (r.angle and r.rot_box)]
         rc = self.cfg.render
@@ -140,7 +155,8 @@ class PillowRenderer:
         if not free:
             return todo
         try:
-            pieces = place(clean, original, page, free, plain, self.fallback_path, rc.free_grow)
+            pieces = place(clean, original, page, free, plain, self.fallback_path, rc.free_grow,
+                           self._faces(original, page))
         except Exception as e:  # noqa: BLE001 - 자리를 못 정해도 예전 방식으로 그릴 수 있다
             page.warnings.append(f"말풍선 밖 글 자리 찾기 실패, 원문 자리에 그림: {e}")
             return todo

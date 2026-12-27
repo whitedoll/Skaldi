@@ -310,6 +310,7 @@ uv run python -m skaldi "book.zip" --config config_book.yaml
 | `render.free_vertical` | vertical | 말풍선 밖 긴 세로 글: `vertical`(세로로) / `horizontal`(근처를 조금 넓혀 가로로) / `off`(높이의 0.6배까지 넓혀 가로로) |
 | `render.free_place` | true | 말풍선 밖 대사·나레이션을 원문보다 조금 큰 가로 덩어리로 만들어 같은 칸의 덜 복잡한 그림 위로 옮긴다. 한 상자에 든 여러 사람의 말은 나눠 쓴다. false 면 원문 상자 안에 맞춘다. 세로로 쓰는 글에는 쓰이지 않는다 |
 | `render.free_grow` | 1.2 | `free_place` 일 때 글자 크기 목표(원문 글자 크기의 배수). 자리가 없으면 줄인다 |
+| `render.avoid_faces` | true | `free_place` 일 때 얼굴을 찾아(작은 모델, CPU) 그 위에는 되도록 글을 놓지 않는다. 모델(44.6MB)은 처음 쓸 때 내려받는다 |
 | `erase.free_halo` | keep | 그림 위 흰 외곽선 글씨: `keep`(띠는 두고 글자만 덮음) / `lama`(띠까지 지움) |
 | `erase.lama_model` | lama_large | 글자 지우기 모델. `lama_large`(만화·애니로 더 학습한 LaMa, 망점·선·말풍선 테두리를 이어 메운다) / `big_lama`(예전 기본, 일반 사진용) |
 | `erase.lama_large_size` | 2048 | `lama_large` 를 돌릴 페이지 긴 변 상한. 이보다 큰 페이지만 줄여 돌린다 |

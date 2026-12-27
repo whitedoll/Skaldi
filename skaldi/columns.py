@@ -336,6 +336,30 @@ def merge_free_columns(regions: list) -> list:
     return out
 
 
+def clip_to_panel(regions: list, layout: list | None) -> None:
+    """말풍선 밖 글 상자가 위아래 옆 칸의 다른 글 상자까지 걸쳤으면 칸 경계에서 자른다.
+
+    Takeda SS 116쪽: '…お互い頑張ろうね♪」' 상자가 아래 칸 글의 열 끝까지 내려가 'ようにして'·'たんだが' 가 섞여 읽혔다.
+    잘라 낸 자리의 글자가 모두 그 다른 상자에 들 때만(가로로 거의 덮일 때만) 자르므로 지우기에서 빠지는 글자는 없다."""
+    panels = [it["box"] for it in layout or [] if it["cls"] == "panel"]
+    for a in regions:
+        if a.kind != "free_text":
+            continue
+        x1, y1, x2, y2 = a.box
+        cx, cy = (x1 + x2) / 2, (y1 + y2) / 2
+        home = [p for p in panels if p[0] <= cx <= p[2] and p[1] <= cy <= p[3]]
+        if len(home) != 1:
+            continue
+        top, bottom, near = home[0][1], home[0][3], 0.02 * (home[0][3] - home[0][1])
+        for b in regions:
+            if b is a or min(x2, b.box[2]) - max(x1, b.box[0]) < 0.9 * (x2 - x1):
+                continue
+            if cy < bottom - near <= b.box[1] < a.box[3] <= b.box[3] + near:
+                a.box = [x1, a.box[1], x2, b.box[1]]
+            elif cy > top + near >= b.box[3] > a.box[1] >= b.box[1] - near:
+                a.box = [x1, b.box[3], x2, a.box[3]]
+
+
 _DEDUP_CORE = re.compile(r"[぀-ヿ一-鿿A-Za-z0-9]")
 
 
@@ -358,3 +382,43 @@ def dedupe_overlap(page, min_chars: int = 2) -> None:
                 continue
             a.text_ja = ta[:-n].rstrip()
             a.notes = (a.notes + f" 겹친 글자 중복 제거('{tb[:n]}', id={b.id})").strip()
+
+
+def dash_ends(img: np.ndarray, box: list[int]) -> tuple[int, int] | None:
+    """세로 글 위아래에 줄표가 붙어 있으면('――夏コミ会場――') 줄표까지 담은 (윗변, 아랫변).
+
+    글 상자에는 줄표가 빠져 있어 지워지지 않고, 지운 자리를 채울 때 두 줄표가 하나로 이어지기까지 했다(Takeda SS 115쪽).
+    칸 선이나 그림 선을 줄표로 보지 않도록, 위아래 모두 같은 자리에 비슷한 길이와 굵기로 있을 때만 받는다."""
+    x1, y1, x2, y2 = box
+    w, H = x2 - x1, img.shape[0]
+    if w < 12 or y2 - y1 < 1.5 * w:
+        return None
+    cx, half = (x1 + x2) // 2, max(4, int(0.25 * w))
+    band = img[:, max(0, cx - half):cx + half].astype(np.float32) @ np.array([0.299, 0.587, 0.114], np.float32)
+
+    def run(start: int, step: int):
+        """start 에서 step 방향으로 이어지는 가는 획: (끝 줄, 길이, 가운데, 굵기)"""
+        rows, y, skipped = [], start, 0
+        while 0 <= y < H and len(rows) < 8 * w:
+            dark = np.flatnonzero(band[y] < 90)
+            thin = 2 <= len(dark) <= 0.25 * w and dark[-1] - dark[0] < 0.3 * w and band[y].max() > 170
+            if thin and (not rows or abs(dark.mean() - rows[-1][1]) < 2.5):
+                rows.append((y, float(dark.mean()), len(dark)))
+            elif rows:
+                break
+            else:
+                skipped += 1
+                if skipped > 0.6 * w:
+                    return None
+            y += step
+        if len(rows) < 0.8 * w or len(rows) >= 8 * w:
+            return None
+        c = [r[1] for r in rows]
+        return (rows[-1][0], len(rows), float(np.median(c)), float(np.median([r[2] for r in rows]))) \
+            if max(c) - min(c) < 0.08 * w + 2 else None
+
+    up, down = run(y1 + int(0.1 * w), -1), run(y2 - int(0.1 * w), 1)
+    if (up is None or down is None or abs(up[2] - down[2]) > 0.08 * w + 2 or max(up[3], down[3]) > 1.6 * min(up[3], down[3])
+            or max(up[1], down[1]) > 1.5 * min(up[1], down[1])):
+        return None
+    return up[0], down[0] + 1

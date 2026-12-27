@@ -39,6 +39,8 @@ class HayaiBackend:
         text, alt = self.read(crop), tidy_marks(squeeze_runs(self.checker.read(crop).strip()))
         if alt.count("♥") > alt.count("♡"):
             text = text.replace("♡", "♥")      # Hayai 는 속이 찬 하트도 ♡ 로 적는다
+        # 세로로 쓴 영문 이름의 I 를 장음으로 읽는다(YOSHI君 → YOSHー君)
+        text = re.sub(r"([A-Z]{2,})ー", lambda m: m[1] + "I" if m[1] + "I" in alt else m[0], text)
         return text, alt
 
 
@@ -148,6 +150,25 @@ def ocr_agreement(a: str, b: str) -> float:
     if not na and not nb:
         return 1.0
     return SequenceMatcher(None, na, nb, autojunk=False).ratio()
+
+
+def only_dots_added(text: str, longer: str) -> bool:
+    """longer 가 text 의 앞뒤에 말줄임표만 더한 글인가."""
+    marks = "．。…・ "
+    return len(longer) > len(text) and bool(text.strip(marks)) and longer.strip(marks) == text.strip(marks)
+
+
+COLUMNS_SAME = 0.75     # 넓은 상자를 열마다 읽은 글이 통째로 읽은 글과 이만큼은 같아야 믿는다
+
+
+def columns_fit(by_col: tuple[str, str], whole: tuple[str, str], conf: float) -> bool:
+    """세로로 길지 않은 상자를 열마다 읽은 판독(by_col)을 통째로 읽은 것(whole, 일치도 conf) 대신 써도 되는가.
+
+    가로로 쓴 글을 열마다 읽으면 두 모델이 똑같이 뒤섞인 글을 내놓아 서로의 일치도만으로는 못 가린다(작가 후기가
+    0.9 를 넘었다). 통째로 읽은 두 글 중 하나와 글자 순서까지 맞는지도 본다. 실측 142곳: 0.87 이상은 모두 바로 읽은
+    세로 글이었고, 0.67 이하에는 뒤섞인 가로 글이 많았다."""
+    return (ocr_agreement(*by_col) > conf
+            and max(ocr_agreement(by_col[0], w) for w in whole) >= COLUMNS_SAME)
 
 
 _ONLY_DOTS = re.compile(r"^[\s．。…・‥\.､、,，]+$")

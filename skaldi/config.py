@@ -120,6 +120,10 @@ class RenderCfg(BaseModel):
     # 한 상자의 여러 사람 말은 나눠 쓴다(placement.py). 끄면 원문 상자 안에 맞춘다. 세로로 쓰는 글에는 안 쓰인다
     free_place: bool = False
     free_grow: float = 1.2              # free_place 일 때 글자 크기 목표 = 원문 글자 크기의 이 배 (자리가 없으면 줄인다)
+    avoid_faces: bool = True            # free_place 일 때 얼굴을 찾아 그 위에는 되도록 놓지 않는다(faces.py, CPU)
+    face_repo: str = "deepghs/anime_face_detection"
+    face_revision: str = "784dc4c0bb692351ddcdbe6131a050b17d3025d5"
+    face_file: str = "face_detect_v1.4_s/model.onnx"
     free_group_floor: float = 0.7       # 원문 크기가 같은 세로 글끼리 크기를 맞출 때, 원문 크기의 이 배 밑으로는 안 내림
     bubble_group_floor: float = 0.8     # 원문 크기가 같은 말풍선 대사끼리 크기를 맞출 때, 기준 크기의 이 배 밑으로는 안 내림 (0이면 끔)
     overlap_vertical: str = "short"     # 좌우로 붙은 말풍선을 나눠 좁고 길어진 자리: short(한 열에 드는 짧은 웃음·외침만 세로)

@@ -13,7 +13,7 @@ from rich.console import Console
 from rich.markup import escape
 
 from .config import Config
-from .columns import column_boxes, dedupe_overlap, is_vertical_block, merge_free_columns, merge_unquoted, split_by_color
+from .columns import clip_to_panel, column_boxes, dash_ends, dedupe_overlap, is_vertical_block, merge_free_columns, merge_unquoted, split_by_color
 from .columns import measure as measure_columns
 from .debug import debug_image
 from .detect import Detector, attach_bubbles
@@ -22,7 +22,7 @@ from .export import export_result
 from .frontmatter import find as find_frontmatter
 from .glossary import glossary_paths, glossary_prompt, load_glossary
 from .llm import TOKENS, make_client
-from .ocr import cross_check, crop_region, dots_over_strokes, make_ocr, ocr_agreement
+from .ocr import columns_fit, cross_check, crop_region, dots_over_strokes, make_ocr, ocr_agreement, only_dots_added
 from .memory import StoryMemory
 from .order import classify_styles, order_and_classify, order_by_panels, pixel_style_check, pixel_styles
 from .page import Page, Region
@@ -303,7 +303,17 @@ class Pipeline:
         if len(cols) < 2:
             return None
         r.cols = column_boxes(r.box, cols, g, image.width, image.height)
-        pairs = [ocr.read_pair(image.crop(tuple(b))) for b in r.cols]
+        # 열 상자는 큰 글자로만 재므로 앞뒤의 말줄임표가 잘린다. 짧은 열은 이웃 열 높이까지 늘려 한 번 더 읽는다.
+        # 독백 끝의 말줄임표가 없으면 바로 뒤의 따옴표 대사에 붙어 번역에서 빠졌다(下の名前で……「んっ♡)
+        top, bottom = min(b[1] for b in r.cols), max(b[3] for b in r.cols)
+        pairs = []
+        for x1, y1, x2, y2 in r.cols:
+            pair = ocr.read_pair(image.crop((x1, y1, x2, y2)))
+            if y1 - top > g or bottom - y2 > g:
+                longer = ocr.read_pair(image.crop((x1, top, x2, bottom)))
+                if only_dots_added(pair[0], longer[0]):
+                    pair = longer
+            pairs.append(pair)
         return "".join(p[0] for p in pairs), "".join(p[1] for p in pairs)
 
     # ---- stages -------------------------------------------------------
@@ -339,6 +349,7 @@ class Pipeline:
         # 남았다(test 011쪽 「はいっ……」 — 탐지 상자 안에 있었지만 나눈 뒤 어느 영역에도 안 들었다)
         if layout_items is not None and self.cfg.fill_missed():
             regions += self._missed_regions(layout_items, regions, image)
+        clip_to_panel(regions, layout_items)
         for i, r in enumerate(regions):
             r.id = i
         # 번호를 휴리스틱 읽기 순서로 다시 매긴다. 비전 모델이 번호를 그대로 돌려줘도
@@ -371,12 +382,25 @@ class Pipeline:
                             col_conf = ocr_agreement(*by_col)
                             if col_conf > conf or (forced and col_conf >= conf - 0.05):
                                 (r.text_ja, r.ocr_alt), conf = by_col, col_conf
+                    elif conf < self.cfg.ocr.min_confidence:
+                        # 열이 많아 옆으로 넓은 상자는 통째로 읽으면 말을 되풀이하거나 빠뜨린다(Takeda SS 117쪽: 12열)
+                        by_col = self._read_columns(image, r, ocr)
+                        if by_col and columns_fit(by_col, (r.text_ja, r.ocr_alt), conf):
+                            (r.text_ja, r.ocr_alt), conf = by_col, ocr_agreement(*by_col)
+                        else:
+                            r.cols = None           # 가로로 쓴 글일 수 있다
                     r.ocr_conf = round(conf, 3)
                 else:
                     r.text_ja = ocr.read(crop)
             except Exception as e:  # noqa: BLE001
                 page.warnings.append(f"OCR 실패 (id={r.id}): {e}")
             r.ocr_backend = ocr.name
+        # 판독이 끝난 뒤에 넓힌다(줄표까지 읽히면 장음·한 일 자로 섞인다)
+        pixels = np.asarray(image)
+        for r in page.regions:
+            ends = dash_ends(pixels, r.box) if r.kind == "free_text" and sum(c.isalnum() for c in r.text_ja) >= 3 else None
+            if ends:
+                r.box, r.dashed = [r.box[0], ends[0], r.box[2], ends[1]], True
         page.models["ocr"] = ocr.name
         TOKENS.stage = ""
         page.timing = {"탐지": t1 - t0, "OCR": time.time() - t1}
