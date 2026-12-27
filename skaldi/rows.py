@@ -128,10 +128,11 @@ def find_rows(img: np.ndarray, box: list[int]) -> Rows | None:
     if on_white and len(rows) < 3:                  # 흰 바탕의 짧은 제목·라벨은 예전 방식으로도 잘 나온다
         return None
     if not on_white:
-        # 둘레의 흰 픽셀 비율이 절반으로 떨어지는 거리
+        # 둘레의 흰 픽셀 비율이 절반으로 떨어지는 거리. 옅은 회색 바탕까지 외곽선으로 재지 않게 바탕과 흰색의 가운데서 가른다
+        white = max(200.0, (255 + float(bg @ np.array([0.299, 0.587, 0.114]))) / 2)
         while halo + 1 < 0.6 * g:
             at = (dist > halo) & (dist <= halo + 1)
-            if halo > 1 and (lum[at] > 200).mean() < 0.5:
+            if halo > 1 and (lum[at] > white).mean() < 0.5:
                 break
             halo += 1
     return Rows(rows, tall, halo, on_white)
