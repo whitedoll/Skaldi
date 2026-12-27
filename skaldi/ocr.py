@@ -177,6 +177,26 @@ def columns_fit(by_col: tuple[str, str], whole: tuple[str, str], conf: float) ->
             and max(ocr_agreement(by_col[0], w) for w in whole) >= COLUMNS_SAME)
 
 
+# 긴 글은 한두 마디를 지어내거나 빠뜨려도 일치도가 0.8 을 넘는다. 이 값 미만이면 열마다 읽어 견준다
+COLUMNS_RECHECK = 0.96
+COLUMNS_SURE = 0.95     # 이때 열마다 읽은 두 판독끼리 이만큼은 맞아야 바꾼다
+
+
+def columns_better(by_col: tuple[str, str], whole: tuple[str, str], conf: float) -> bool:
+    """통째 판독이 꽤 맞는데도(일치도 conf) 열마다 읽은 판독으로 바꿀 만한가.
+
+    통째로 읽으면 앞줄의 말을 되풀이하며 다음 말을 덮어쓴다(「うぐっ♥お前のせい…だぞ → 「うぐつなりましたね♥」,
+    일치도 0.84). 옛 결과 7104곳 중 0.8~0.95 인 375곳에서 견주어 정했다."""
+    return ocr_agreement(*by_col) >= COLUMNS_SURE and columns_fit(by_col, whole, conf)
+
+
+def drop_added_close(text: str, alt: str) -> str:
+    """한 열만 읽을 때 Hayai 가 여는 따옴표의 짝을 맞추려고 끝에 지어낸 닫는 따옴표를 뺀다(CharSpot 에는 없다)."""
+    if text[:1] in ("「", "『") and text[-1:] in ("」", "』") and not re.search("[」』]", alt):
+        return text[:-1]
+    return text
+
+
 _ONLY_DOTS = re.compile(r"^[\s．。…・‥\.､、,，]+$")
 
 

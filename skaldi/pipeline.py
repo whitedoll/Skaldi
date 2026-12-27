@@ -23,7 +23,7 @@ from .frontmatter import find as find_frontmatter
 from .glossary import glossary_paths, glossary_prompt, load_glossary
 from .llm import TOKENS, make_client
 from .rows import find_rows, group_says, keep_printed
-from .ocr import columns_fit, cross_check, crop_region, dots_over_strokes, make_ocr, ocr_agreement, only_dots_added, reads_as_text
+from .ocr import COLUMNS_RECHECK, columns_better, columns_fit, cross_check, crop_region, dots_over_strokes, drop_added_close, make_ocr, ocr_agreement, only_dots_added, reads_as_text
 from .memory import StoryMemory
 from .order import classify_styles, order_and_classify, order_by_panels, pixel_style_check, pixel_styles
 from .page import Page, Region
@@ -314,7 +314,7 @@ class Pipeline:
                 longer = ocr.read_pair(image.crop((x1, top, x2, bottom)))
                 if only_dots_added(pair[0], longer[0]):
                     pair = longer
-            pairs.append(pair)
+            pairs.append((drop_added_close(*pair), pair[1]))
         return "".join(p[0] for p in pairs), "".join(p[1] for p in pairs)
 
     def _read_rows(self, pixels: np.ndarray, image: Image.Image, r: Region, ocr, conf: float,
@@ -426,6 +426,13 @@ class Pipeline:
                             (r.text_ja, r.ocr_alt), conf = by_col, ocr_agreement(*by_col)
                         else:
                             r.cols = None           # 가로로 쓴 글일 수 있다
+                    elif conf < COLUMNS_RECHECK:
+                        # 꽤 맞아 보여도 긴 글은 한 마디쯤 지어냈을 수 있다(C100 Blue 7쪽: 앞줄을 되풀이)
+                        by_col = self._read_columns(image, r, ocr)
+                        if by_col and columns_better(by_col, (r.text_ja, r.ocr_alt), conf):
+                            (r.text_ja, r.ocr_alt), conf = by_col, ocr_agreement(*by_col)
+                        else:
+                            r.cols = None
                     if self.cfg.ocr.free_rows:
                         conf = self._read_rows(pixels, image, r, ocr, conf, seg)
                     r.ocr_conf = round(conf, 3)
