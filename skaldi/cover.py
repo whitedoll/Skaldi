@@ -48,7 +48,7 @@ _FONT_NOTES = {
     "Dokdo": "거친 마커 손글씨",
     "Gaegu": "동글동글한 손글씨",
     # fonts/display — 표지 로고용으로 받은 OFL 글꼴(상업 이용 가능)
-    "Gasoek One": "가장 굵은 블랙 제목체, 획이 꽉 찬 사각 덩어리",
+    "Gasoek One": "가장 굵은 블랙 제목체, 획이 꽉 찬 사각 덩어리. 글자 속 틈이 아주 좁아 작은 글에는 쓰지 않는다",
     "Bagel Fat One": "아주 굵고 통통한 둥근 제목체(귀엽고 말랑함)",
     "Gugi": "굵고 각진 레트로 제목체(흔치 않은 글자 일부 빠짐)",
     "Black And White Picture": "거친 붓 질감 손글씨, 획 가장자리가 갈라지고 번짐",
@@ -110,6 +110,7 @@ SVG 규칙:
 - 글자는 <text> 로 쓰고 font-family 는 아래 글꼴만 쓴다:
 {fonts}
 - 흰 테두리는 같은 글자를 stroke 로 크게(stroke-linejoin="round") 먼저 그리고 그 위에 채움 글자를 겹치거나 paint-order 를 쓴다.
+  맨 위 채움 글자에는 채움과 같은 색 stroke 를 덧대지 않는다 — 굵은 글꼴은 ㅎ·ㅁ·ㄹ 속 틈이 메워져 까만 덩어리가 된다.
   linearGradient·filter(feDropShadow/feGaussianBlur)·transform(rotate/skewX) 를 써도 된다.
 - 세로로 쓸 수밖에 없는 자리(좁고 긴 띠 등)는 글자를 하나씩 위에서 아래로 쌓아 쓴다 — 글자마다 따로 <text> 를 두고 글자는 모두 똑바로 세운다. 가로줄을 rotate(90)·rotate(-90) 로 눕혀 옆으로 읽게 만들면 안 된다.
 - <image>, 외부 파일·URL, <script>, <foreignObject> 금지.
@@ -119,7 +120,7 @@ _AGAIN = """둘째 이미지는 방금 네 SVG 를 회색 바탕에 얹은 것�
 확대한 것이다(셋째 원본 제목, 넷째 네 로고). 둘을 나란히 놓고 냉정하게 본다 — 가장 흔한 실패는 '글꼴로 타이핑한 글'처럼
 보이는 것이다. 점검: 겹(테두리·입체·그림자) 수와 두께 비율이 원본과 같은가, 글자마다 크기·기울기·위치 변화가 있어 한 덩어리
 로고로 보이는가, 원본의 손맛(흔들림·획 끝)과 장식을 옮겼는가, 색·그라데이션·번짐이 맞는가, 제목은 가로줄로 크게(세로로
-쌓기는 좁은 띠 안에서만) 원본 자리를 채우는가, 읽을 수 있는가, 원본 글자 자리를 벗어나지 않는가, 원본 글자 자리를 덮는가.
+쌓기는 좁은 띠 안에서만) 원본 자리를 채우는가, 읽을 수 있는가(ㅎ·ㅁ·ㄹ 속과 획 사이 틈이 메워지지 않고 보이는가), 원본 글자 자리를 벗어나지 않는가, 원본 글자 자리를 덮는가.
 가장 원본과 다른 점 두세 가지를 notes 에 적고 그것을 고친 SVG 전체를 다시 낸다(같은 규칙). 이미 충분히 좋으면 거의 그대로 내도 된다.
 title_ko 에는 표지 제목 그대로를 넣는다(수정 내용은 notes 에).
 지난 SVG:
@@ -275,11 +276,80 @@ def _fix_defs_text(svg: str) -> str:
     return ET.tostring(root, encoding="unicode")
 
 
+# 글자 속 틈이 좁아 같은 색 덧선을 대면 뭉치는 글꼴. 가는 붓글씨는 덧선으로 굵게 하는 것이 맞으므로 넣지 않는다
+_FAT_FONTS = {"Gasoek One", "Black Han Sans", "Bagel Fat One"}
+_THICKEN_MAX = 0.08         # 글자 크기의 이 비율보다 굵은 stroke 는 덧선이 아니라 테두리로 본다
+
+
+def _num(v: str | None, default: float) -> float:
+    m = re.match(r"\s*(-?[\d.]+)\s*(?:px)?\s*$", v or "")
+    return float(m[1]) if m else default
+
+
+def _drop_thicken(svg: str) -> str:
+    """굵은 글꼴의 맨 위 채움 글자에 채움과 같은 색으로 덧댄 얇은 stroke 를 없앤다. 획이 사방으로 두꺼워져 글자 속 틈이
+    메워지면 까만 덩어리만 남는다(Hanamaru 표지: Gasoek One 62px 에 검은 stroke 3px). 바깥 테두리도 fill 과 stroke 를
+    같은 색으로 쓰는 일이 많아, 같은 글자를 마지막으로 그리는 층만 본다."""
+    import xml.etree.ElementTree as ET
+
+    ns = "{http://www.w3.org/2000/svg}"
+    ET.register_namespace("", ns[1:-1])
+    ET.register_namespace("xlink", "http://www.w3.org/1999/xlink")
+    try:
+        root = ET.fromstring(svg)
+    except ET.ParseError:
+        return svg
+    ids = {el.get("id"): el for el in root.iter() if el.get("id")}
+    keys = ("fill", "stroke", "stroke-width", "font-size", "font-family")
+    drawn: list[tuple[tuple, Any, bool, float]] = []    # (글자, stroke 를 정한 요소, 덧선 꼴인가, 굵기) 를 그리는 순서대로
+
+    def walk(el, inh: dict, src, soft: bool, depth: int) -> None:
+        tag = el.tag.replace(ns, "") if isinstance(el.tag, str) else ""
+        if depth > 20 or tag in ("defs", "clipPath", "mask", "pattern", "symbol"):
+            return
+        cur = {**inh, **{k: el.get(k) for k in keys if el.get(k) is not None}}
+        if el.get("stroke") is not None:
+            src = el
+        soft = soft or el.get("filter") is not None     # 번짐·그림자 층
+        if tag == "text":
+            size = _num(cur.get("font-size"), 16)
+            fill = cur.get("fill", "#000").strip().lower()
+            family = cur.get("font-family", "").split(",")[0].strip(" '\"")
+            thick = (src is not None and not soft and family in _FAT_FONTS and fill != "none"
+                     and fill == cur.get("stroke", "none").strip().lower())
+            drawn.append((("".join(el.itertext()), el.get("x"), el.get("y"), size), src, thick,
+                          _num(cur.get("stroke-width"), 1)))
+        elif tag == "use":
+            href = el.get("href") or el.get("{http://www.w3.org/1999/xlink}href") or ""
+            ref = ids.get(href.lstrip("#"))
+            if ref is not None:
+                walk(ref, cur, src, soft, depth + 1)
+        else:
+            for ch in el:
+                walk(ch, cur, src, soft, depth + 1)
+
+    walk(root, {}, None, False, 0)
+    last = {k: i for i, (k, *_) in enumerate(drawn)}
+    # 굵기는 stroke 를 함께 쓰는 글자 중 가장 큰 것에 견준다(작은 조사에 맞추면 제목 전체가 테두리로 보인다)
+    big: dict[int, float] = {}
+    for k, src, _, _ in drawn:
+        big[id(src)] = max(big.get(id(src), 0.0), k[3])
+    # 한 요소의 stroke 를 여러 글자가 물려받으므로 모두 덧선일 때만 없앤다
+    keep = {id(src) for i, (k, src, thick, sw) in enumerate(drawn)
+            if not (thick and last[k] == i and sw <= _THICKEN_MAX * big[id(src)])}
+    hit = {id(src): src for _, src, thick, _ in drawn if thick and id(src) not in keep}
+    if not hit:
+        return svg
+    for el in hit.values():
+        el.set("stroke", "none")
+    return ET.tostring(root, encoding="unicode")
+
+
 def _compose(clean: Image.Image, svg: str, font_files: list[str]) -> Image.Image:
     import resvg_py
 
     # 글꼴을 못 찾은 글자도 비지 않게 기본 글꼴을 둔다
-    png = resvg_py.svg_to_bytes(svg_string=_fix_defs_text(svg), font_files=font_files, skip_system_fonts=True,
+    png = resvg_py.svg_to_bytes(svg_string=_fix_defs_text(_drop_thicken(svg)), font_files=font_files, skip_system_fonts=True,
                                 font_family="Noto Sans KR")
     logo = Image.open(io.BytesIO(bytes(png))).convert("RGBA")
     if logo.size != clean.size:
