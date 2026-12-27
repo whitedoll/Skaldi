@@ -36,6 +36,7 @@ class OcrCfg(BaseModel):
     cross_check: bool = True            # 두 모델이 전혀 다르게 읽은 글자는 번역하지 않고 원본을 둔다
     cross_check_min: float = 0.3        # 두 판독의 일치도가 이 값 미만이면 원본 유지(needs_review)
     min_confidence: float = 0.8         # 일치도가 이보다 낮은 세로 글은 열마다 따로 읽어 본다
+    free_rows: bool = False             # 여백에 가로로 쓴 여러 줄 글을 줄마다 읽고 말마다 원문 색으로 쓴다(rows.py)
     free_columns: bool = False          # 말풍선 밖 세로 글은 일치도와 상관없이 열마다 따로 읽어 본다
 
     @field_validator("backend")

@@ -12,6 +12,7 @@ from .normalize import drop_sokuon_grunt, leftover_cjk, normalize_ko
 from .ocr import OCR_MISMATCH
 from .order import apply_kinds, filler_allowed, sfx_allowed_in_bubble, sibling_sfx
 from .page import Page, Region
+from .rows import keep_printed
 
 _ITEM = {
     "type": "object",
@@ -76,7 +77,7 @@ _SAID_END = re.compile(r"[。．.…‥!！?？♥♡〜～ーっッwWｗ]\s*$")
 _QUOTE_GOES_ON = re.compile(r"\s*(?:と|って|て|の|を|が|に|で|へ|も|や|な|だ|らし|みたい|じゃ|は(?!い))")    # 「はい」と言った
 
 
-def _split_quotes(text: str) -> list[str]:
+def split_quotes(text: str) -> list[str]:
     """한 상자에 든 여러 사람의 말을 따옴표에서 나눈다: 『何で?!』「ブハハ」 → 『何で?!』, 「ブハハ」.
 
     한 번호로 보내면 모델이 말마다 번호를 하나씩 써서, 뒤쪽 번역이 모두 옆 번호로 밀리고 끝의 대사는 사라졌다.
@@ -147,8 +148,9 @@ def _call(client, model: str, system: str, before: str, regions: list[Region], a
           ) -> tuple[dict[int, tuple[str, str]], dict[int, str]]:
     """({영역 id: (번역, note)}, {영역 id: 종류}). 종류는 ask_kinds 일 때 말풍선 밖 글자 것만 온다.
 
-    여러 사람의 말이 든 영역은 말마다 번호를 따로 줘서 묻고(_split_quotes), 답을 다시 한 영역으로 합친다."""
-    slots = [r.model_copy(update={"text_ja": part}) for r in regions for part in _split_quotes(r.text_ja)]
+    여러 사람의 말이 든 영역은 말마다 번호를 따로 줘서 묻고(split_quotes), 답을 다시 한 영역으로 합친다."""
+    slots = [r.model_copy(update={"text_ja": part}) for r in regions
+             for part in ([s.ja for s in r.says] if r.says else split_quotes(r.text_ja))]
     free = [i for i, s in enumerate(slots) if s.kind == "free_text"] if ask_kinds else []
     prompt = before + _prompt(slots) + (_kinds_prompt(free) if free else "")
     data: dict[str, Any] = client.chat_json(model, prompt, schema=_schema(len(slots), free), system=system,
@@ -262,6 +264,7 @@ def translate_page(cfg: Config, client, page: Page, glossary: dict, ask_kinds: b
         pending = still
 
     apply_kinds(regions, kinds)
+    keep_printed(page)
     for r in pending:
         r.refused = True
         if not r.text_ko:

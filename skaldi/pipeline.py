@@ -22,6 +22,7 @@ from .export import export_result
 from .frontmatter import find as find_frontmatter
 from .glossary import glossary_paths, glossary_prompt, load_glossary
 from .llm import TOKENS, make_client
+from .rows import find_rows, group_says, keep_printed
 from .ocr import columns_fit, cross_check, crop_region, dots_over_strokes, make_ocr, ocr_agreement, only_dots_added
 from .memory import StoryMemory
 from .order import classify_styles, order_and_classify, order_by_panels, pixel_style_check, pixel_styles
@@ -316,6 +317,32 @@ class Pipeline:
             pairs.append(pair)
         return "".join(p[0] for p in pairs), "".join(p[1] for p in pairs)
 
+    def _read_rows(self, pixels: np.ndarray, image: Image.Image, r: Region, ocr, conf: float,
+                   seg: list) -> float:
+        """여백에 가로로 쓴 글이면 줄마다 읽어 r 의 판독과 말 묶음(r.says)을 채운다. 쓴 판독의 일치도를 돌려준다."""
+        from .layout import bubble_for
+
+        found = find_rows(pixels, r.box)
+        # 말풍선 안의 글은 말풍선 식자가 맡는다. 탐지기는 외곽선 두른 여백 글도 말풍선이라 하므로 분할 모델로 확인한다
+        # (색 있는 말풍선은 분할 모델도 놓친다. 그 안의 글은 외곽선이 얇다: 글자의 0.25배, 여백 글은 0.4배)
+        if found is None or (r.kind == "bubble_text" and (
+                found.on_white or found.halo < 0.3 * found.glyph or bubble_for(r.box, seg, 0.3) is not None)):
+            return conf
+        pairs = [ocr.read_pair(crop_region(image, row.box, 8)) for row in found.rows]
+        text, alt = "".join(p[0] for p in pairs), "".join(p[1] for p in pairs)
+        by_row = ocr_agreement(text, alt)
+        # 통째로 읽은 두 글이 서로 맞는데 줄마다 읽은 글이 그와 다르면 가로쓰기가 아니다
+        if by_row < (self.cfg.ocr.min_confidence if conf >= 0.9 else 0.9) or (
+                conf >= 0.9 and not columns_fit((text, alt), (r.text_ja, r.ocr_alt), 0.0)):
+            return conf
+        says = group_says(found, [p[0] for p in pairs])
+        if not says:
+            return conf
+        r.text_ja, r.ocr_alt, r.says, r.halo_px, r.cols = "".join(s.ja for s in says), alt, says, found.halo, None
+        if r.kind == "bubble_text":
+            r.kind, r.bubble_box = "free_text", None
+        return by_row
+
     # ---- stages -------------------------------------------------------
     def analyze(self, src: Path, glossary: dict) -> Page:
         """탐지·OCR·순서·번역까지 수행해 Page 를 만든다 (이미지는 만들지 않음)."""
@@ -367,6 +394,9 @@ class Pipeline:
         emit("stage", name="OCR")
         ocr = self.ocr
         TOKENS.page, TOKENS.stage = src.name, "OCR"     # ocr.backend: llm 일 때만 토큰이 잡힌다
+        pixels = np.asarray(image)
+        from .layout import bubble_masks
+        seg = bubble_masks(layout_items or [], pixels.shape[:2]) if self.cfg.ocr.free_rows else []
         for r in page.regions:
             crop = crop_region(image, r.box, self.cfg.ocr.crop_padding)
             try:
@@ -389,6 +419,8 @@ class Pipeline:
                             (r.text_ja, r.ocr_alt), conf = by_col, ocr_agreement(*by_col)
                         else:
                             r.cols = None           # 가로로 쓴 글일 수 있다
+                    if self.cfg.ocr.free_rows:
+                        conf = self._read_rows(pixels, image, r, ocr, conf, seg)
                     r.ocr_conf = round(conf, 3)
                 else:
                     r.text_ja = ocr.read(crop)
@@ -396,9 +428,8 @@ class Pipeline:
                 page.warnings.append(f"OCR 실패 (id={r.id}): {e}")
             r.ocr_backend = ocr.name
         # 판독이 끝난 뒤에 넓힌다(줄표까지 읽히면 장음·한 일 자로 섞인다)
-        pixels = np.asarray(image)
         for r in page.regions:
-            ends = dash_ends(pixels, r.box) if r.kind == "free_text" and sum(c.isalnum() for c in r.text_ja) >= 3 else None
+            ends = dash_ends(pixels, r.box) if r.kind == "free_text" and not r.says and sum(c.isalnum() for c in r.text_ja) >= 3 else None
             if ends:
                 r.box, r.dashed = [r.box[0], ends[0], r.box[2], ends[1]], True
         page.models["ocr"] = ocr.name
@@ -449,6 +480,7 @@ class Pipeline:
             cross_check(self.cfg, page)      # 지어낸 글은 번역 전에 거른다
         t3 = time.time()
 
+        keep_printed(page)                   # 여백에 조판한 글은 짧아도 효과음 그림이 아니다
         dots_over_strokes(image, page)       # 점으로 잘못 읽은 손글씨 효과음은 원본을 둔다
         dedupe_overlap(page)                 # 겹친 두 상자가 같은 열을 나눠 읽은 중복을 뺀다
         merge_unquoted(page)                 # 색으로 나눴지만 한 문장이었던 조각은 다시 합친다

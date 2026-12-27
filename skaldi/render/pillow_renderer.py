@@ -5,6 +5,8 @@ from __future__ import annotations
 import re
 from pathlib import Path
 
+import cv2
+import numpy as np
 from PIL import Image, ImageDraw
 
 from ..columns import glyph_size, is_vertical_block, measure
@@ -13,7 +15,8 @@ from ..erase import poly_mask, region_target_box
 from ..faces import FaceFinder, face_model_path
 from ..normalize import normalize_ko
 from ..page import Page, Region
-from ..placement import LINE, place
+from ..placement import LINE, _bare, _spoken, place
+from ..rows import lay_out, widest
 from ..textfit import (HALF_CELL_PUNCT, column_steps, fit_polygon, fit_text, fit_vertical, font, has_glyph,
                        source_font_size, split_runs, split_variation, text_width, unsupported)
 
@@ -113,6 +116,7 @@ class PillowRenderer:
                 r.text_ko = re.sub(r"\s{2,}", " ", cleaned).strip() or r.text_ko
         for r in todo:
             r.placed = None
+        todo = [r for r in todo if not self._draw_rows(img, page, r)]
         if rc.free_place:
             todo = self._draw_free(img, clean, original, page, todo)
         self._measure_source(todo, base, original)
@@ -138,6 +142,49 @@ class PillowRenderer:
             self.face_finder = False
             page.warnings.append(f"얼굴 찾기를 건너뜀: {e}")
             return []
+
+    def _draw_rows(self, img: Image.Image, page: Page, r: Region) -> bool:
+        """여백에 가로로 쓴 글(r.says)을 원문 자리에 말마다 원문 색으로 쓴다(rows.py). 그렸으면 True."""
+        if not r.says or r.kind != "free_text":
+            return False
+        plain = self.pick_font(Region(id=-1, kind="free_text", box=[0, 0, 1, 1]))[0]
+        said = [t for _, t in _spoken(r)] if r.said else [r.text_ko]
+        if len(said) == len(r.says):
+            parts = [(_bare(t), s) for t, s in zip(said, r.says) if _bare(t)]
+        else:                                       # 번역문이 많이 바뀌어 말마다 나눌 수 없다
+            whole = r.says[0].model_copy(update={"box": [min(s.box[0] for s in r.says), r.says[0].box[1],
+                                                         max(s.box[2] for s in r.says), r.says[-1].box[3]]})
+            parts = [(_bare(r.text_ko), whole)]
+        placed = lay_out(np.asarray(img), page, r, parts, plain, self.fallback_path, LINE)
+        if not placed:
+            return False
+        rc = self.cfg.render
+        med = float(np.median([p.size for p in placed]))
+        ow = r.halo_px or max(1, round(med * rc.stroke_ratio))
+        x0, y0 = placed[0].x - ow - 4, min(p.y for p in placed) - ow - 4
+        W = widest(placed, plain, self.fallback_path) + ow + 4 - x0
+        H = max(p.y + int(1.3 * p.size) for p in placed) + ow + 4 - y0
+        # 외곽선을 모두 그린 뒤 글자를 그린다. 줄마다 그리면 아랫줄의 두꺼운 외곽선이 윗줄 글자를 덮는다
+        blank = Image.new("L", (W, H), 0)
+        fills = []
+        for p in placed:
+            m = blank.copy()
+            self._glyph_masks(None, m, p.x - x0, p.y - y0, p.text, plain, p.size, 0, 0)
+            fills.append((m, p.rgb))
+        # 글꼴의 외곽선 기능은 이렇게 두꺼우면 'ㅇ' 속에 구멍을 남긴다. 글자에서 잰 거리로 띠를 만든다
+        ink = np.max([np.asarray(m) for m, _ in fills], axis=0)
+        dist = cv2.distanceTransform((ink < 128).astype(np.uint8), cv2.DIST_L2, 5)
+        band = (np.clip(ow + 0.5 - dist, 0, 1) * 255).astype(np.uint8)
+        # 줄과 줄 사이에 갇힌 작은 틈은 바탕이 점처럼 비쳐 지저분하다
+        n, lab, st, _ = cv2.connectedComponentsWithStats((band < 255).astype(np.uint8), connectivity=8)
+        band[np.isin(lab, [i for i in range(1, n) if st[i][4] < 0.5 * med * med])] = 255
+        img.paste((255, 255, 255), (x0, y0), Image.fromarray(band))
+        for m, rgb in fills:
+            fill = tuple(r.color_fix or (rgb if rc.match_color else (0, 0, 0)))
+            img.paste(fill, (x0, y0), m)
+        r.placed = [[x0, y0, x0 + W, y0 + H]]
+        r.font_size, r.src_font_size, r.overflow, r.vertical = int(med), int(r.says[0].glyph), False, False
+        return True
 
     def _draw_free(self, img: Image.Image, clean: Image.Image, original: Image.Image, page: Page,
                    todo: list[Region]) -> list[Region]:

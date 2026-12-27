@@ -19,6 +19,7 @@ from .config import Config
 from .layout import bubble_for, bubble_masks, limit_to_text, text_mask
 from .order import _SOLID_MARKS, pixel_style_check
 from .page import Page, Region
+from .rows import fill_flat
 from .placement import free_false_bubbles
 from .skew import line_count, rotated_body, rotated_extent, text_angle
 from .textfit import fit_polygon, fit_text, fit_vertical, natural_width, source_font_size
@@ -952,6 +953,7 @@ class Eraser:
         elif lama_mask.any():
             img[lama_mask > 0] = 255
 
+        fill_flat(img, page, lama_mask)
         if e.bubble_wipe and tmask is not None and seg_bubbles:
             try:
                 self._wipe_bubbles(img, src, page, seg_bubbles, tmask)

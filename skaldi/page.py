@@ -12,6 +12,14 @@ Category = Literal["dialogue", "narration", "label", "sfx", "filler", "unknown"]
 EraseMode = Literal["white", "lama", "none"]
 
 
+class Say(BaseModel):
+    """가로로 쓴 여백 글에서 한 사람이 이어서 한 말(rows.py)."""
+    ja: str
+    box: list[int]                            # 원문 자리(페이지 좌표)
+    rgb: list[int]                            # 원문 글자 색
+    glyph: float                              # 원문 글자 크기(줄 높이)
+
+
 class Region(BaseModel):
     id: int
     kind: Kind                                # 탐지기 클래스 (말풍선 안 / 밖)
@@ -21,6 +29,8 @@ class Region(BaseModel):
     text_ja: str = ""
     text_ko: str = ""
     said: list[tuple[str, str]] | None = None  # 여러 사람의 말이 든 상자를 번역할 때 나눈 (원문, 번역) 조각. 배치가 말마다 나눠 놓는다
+    says: list[Say] | None = None             # 여백에 가로로 쓴 글을 줄마다 읽어 묶은 말들. 있으면 원문 자리에 왼쪽 맞춤으로 그린다(rows.py)
+    halo_px: int = 0                          # says 일 때 원문 흰 외곽선 두께
     dashed: bool = False                      # 원문 위아래에 줄표가 붙은 글(――夏コミ会場――). 상자는 줄표까지 담고, 옮긴 글에도 줄표를 붙인다
     category: Category = "unknown"            # dialogue/narration은 그림, label은 JSON만, sfx·filler(뜻 없는 신음)는 무시
     order: int | None = None                  # 읽기 순서 (0부터)
