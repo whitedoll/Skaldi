@@ -80,6 +80,40 @@ LONE = 0.8                               # 한 글자뿐이면 자리의 이만�
 WORD_BREAK = 0.75                        # 낱말 가운데서 줄을 바꿀 때마다 곱하는 점수
 
 
+HEART_SIZE = 0.55                        # 원문 하트를 못 쟀을 때 하트의 글꼴 크기(글자 대비). 표본에서 원문 크기에 가장 가까웠다
+HEART_RANGE = (0.3, 1.2)                 # 원문 하트에 맞출 때 하트의 글꼴 크기 범위(글자 대비)
+
+
+@lru_cache(maxsize=2)
+def _heart_shape(path: str) -> np.ndarray:
+    """견줄 하트 모양(48x48, 0/1)."""
+    from PIL import ImageDraw, ImageFont
+
+    font = ImageFont.truetype(path, 200)
+    x1, y1, x2, y2 = font.getbbox("♥")
+    im = Image.new("L", (x2 - x1, y2 - y1))
+    ImageDraw.Draw(im).text((-x1, -y1), "♥", 255, font=font)
+    return cv2.resize((np.asarray(im) > 128).astype(np.uint8), (48, 48), interpolation=cv2.INTER_NEAREST)
+
+
+def source_heart(arr: np.ndarray, box: list[int], path: str) -> float | None:
+    """원문 하트의 크기(긴 변 px, 여럿이면 가운데 값). 하트 모양이 또렷한 것만 재고, 붓으로 흘려 쓴 것(✓ 모양)은 None."""
+    x1, y1, x2, y2 = box
+    lum = arr[y1:y2, x1:x2, :3].astype(np.float32) @ np.array([0.299, 0.587, 0.114], np.float32)
+    n, lab, st, _ = cv2.connectedComponentsWithStats((lum < 150).astype(np.uint8), connectivity=8)
+    shape, sizes = _heart_shape(path), []
+    for i in range(1, n):
+        x, y, w, h = (int(v) for v in st[i, :4])
+        if min(w, h) < 9 or not 0.7 < w / h < 1.6:
+            continue
+        part = (lab[y:y + h, x:x + w] == i).astype(np.uint8)
+        cnts, _ = cv2.findContours(part, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_NONE)
+        solid = cv2.resize(cv2.drawContours(np.zeros_like(part), cnts, -1, 1, -1), (48, 48), interpolation=cv2.INTER_NEAREST)
+        if (solid & shape).sum() > 0.8 * (solid | shape).sum():
+            sizes.append(max(w, h))
+    return float(np.median(sizes)) if sizes else None
+
+
 def _rows(widths: list[float], starts: list[bool], n: int) -> list[tuple[int, int]]:
     """글자들을 차례대로 n 줄로 나눈다. 가장 긴 줄이 짧아지게 하되 낱말 가운데서 바꾸는 것은 피한다."""
     m = len(widths)
@@ -118,15 +152,33 @@ def _span(ink: np.ndarray | None, top: float, bottom: float, width: int) -> tupl
 
 
 def fill_box(size: list[float], us: list[str], starts: list[bool], inks: list[tuple[float, float, float, float]],
-         box: list[int], lean: float, ink: np.ndarray | None = None) -> tuple[list[tuple[float, float, float]], float]:
+         box: list[int], lean: float, ink: np.ndarray | None = None, heart: float | None = None) -> tuple[list[tuple[float, float, float]], float]:
     """글자들을 가로 줄로 나눠 원문 자리를 채우는 (x, 기준선 y, 크기)들과 위아래로 늘일 배율. 줄 수는 글자가 가장 커지는 것을 고른다.
 
     좁고 긴 자리에서는 한 줄에 한 글자가 되어 세로로 쌓은 모양이 되고, 넓은 자리에서는 두세 글자씩 놓인다. 예전에는 글자 수와
     상관없이 한 열로만 쌓아, 원문이 두세 열이던 말풍선이 거의 비었다(Hanamaru 5·12·25쪽: 글자 크기가 원문의 절반 이하).
     잉크가 차는 범위는 글꼴에서 잰다(붓글씨는 글자 크기의 절반만 찬다). lean 은 글줄 기울기(dx/dy)다.
-    ink(원문 잉크, box 크기)가 있으면 두 글자 이상인 줄은 그 높이에서 원문이 차지한 폭 안에 놓는다(기운 말풍선의 모서리)."""
-    med = sorted(size)[len(size) // 2]
-    size = [max(SIZE_RANGE[0], min(SIZE_RANGE[1], s / med)) for s in size]
+    ink(원문 잉크, box 크기)가 있으면 두 글자 이상인 줄은 그 높이에서 원문이 차지한 폭 안에 놓는다(기운 말풍선의 모서리).
+    heart(원문 하트 크기 px)가 있으면 하트는 그 크기로 그리고 글자만 남은 자리를 채운다. 글자와 함께 키우면 あッ♥ 를 앗♥ 으로
+    옮길 때처럼 글자 수가 줄수록 하트가 커졌다(135곳 가운데 값 1.4~1.6배)."""
+    hearts = [j for j, u in enumerate(us) if u in LT.HEARTS]
+    if len(hearts) == len(us):
+        hearts = []
+    says = [s for j, s in enumerate(size) if j not in hearts]
+    med = sorted(says)[len(says) // 2]
+    size = [HEART_SIZE if j in hearts else max(SIZE_RANGE[0], min(SIZE_RANGE[1], s / med)) for j, s in enumerate(size)]
+    out, tall = _fill(size, us, starts, inks, box, lean, ink)
+    for _ in range(4 if heart and hearts else 0):         # 하트를 줄이면 글자가 커지므로 몇 번 되풀이해 맞춘다
+        for j in hearts:
+            unit = out[j][2] / size[j] * max(inks[j][2] - inks[j][0], inks[j][3] - inks[j][1])
+            size[j] = max(HEART_RANGE[0], min(HEART_RANGE[1], heart / unit))
+        out, tall = _fill(size, us, starts, inks, box, lean, ink)
+    return out, tall
+
+
+def _fill(size: list[float], us: list[str], starts: list[bool], inks: list[tuple[float, float, float, float]],
+          box: list[int], lean: float, ink: np.ndarray | None) -> tuple[list[tuple[float, float, float]], float]:
+    """정해진 크기 비율로 줄을 나눠 자리를 채운다(fill_box)."""
     bw, bh, n = max(1, box[2] - box[0]), max(1, box[3] - box[1]), len(us)
     wide = [s * (i[2] - i[0] + MAX_BOLD) + GAP_X for s, i in zip(size, inks)]
     says = [u for u in us if u not in LT.HEARTS]
@@ -233,7 +285,7 @@ def _turn(u: str, x: float, y: float, r: float, look: tuple | None, tall: float 
 
 
 def region_svg(d: dict[str, Any], us: list[tuple[str, bool]], fonts: dict[str, str], ans: dict[str, Any], outline: str,
-               look: tuple[float, float, float, float, np.ndarray] | None = None) -> str:
+               look: tuple[float, float, float, float, np.ndarray] | None = None, heart: float | None = None) -> str:
     """영역 하나의 <text> 들. us 는 _split 의 결과, fonts 는 글꼴 이름 → 파일. 테두리는 모든 글자 채움 아래에 먼저 깐다. look(source_look)이 있으면 굵기·줄 방향·글자 기울기를 원문에 맞춘다."""
     plain = d["style"] == "plain"
     chars = [u for u, _ in us]
@@ -241,7 +293,7 @@ def region_svg(d: dict[str, Any], us: list[tuple[str, bool]], fonts: dict[str, s
     tilt = [0.0 if plain else max(-25.0, min(25.0, float(r))) for _, r in ans["pos"]]
     lean = look[1] if look and d["box"][3] - d["box"][1] >= d["box"][2] - d["box"][0] else 0.0
     spots, tall = fill_box([1.0 if plain else max(8.0, float(s)) for s, _ in ans["pos"]], chars, [w for _, w in us],
-                 [_ink(fonts[f], u) for f, u in zip(names, chars)], d["box"], lean, look[4] if look else None)
+                 [_ink(fonts[f], u) for f, u in zip(names, chars)], d["box"], lean, look[4] if look else None, heart)
     if look and not plain:                                # 글자마다의 흔들림은 조금만 남긴다(방향이 뒤집히지 않게)
         mean = sum(tilt) / len(tilt)
         tilt = [max(-4.0, min(4.0, 0.3 * (r - mean))) for r in tilt]
@@ -319,7 +371,8 @@ def design(cfg: Config, src: Path, original: Image.Image, rs: list[Region], log=
                     line = "#ffffff"
                 if line and (d["fill"] or "#000000") < "#404040" and LT.closed_inside(arr, by_id[d["id"]], layout) is not None:
                     line = ""                   # 흰 말풍선 안에서는 보이지 않고 말풍선 테두리만 덮는다
-                parts.append(region_svg(d, c, fonts, ans, line, source_look(arr, by_id[d["id"]], layout)))
+                heart = source_heart(arr, d["box"], fonts[LT.HEART_FONT]) if any(u in LT.HEARTS for u, _ in c) else None
+                parts.append(region_svg(d, c, fonts, ans, line, source_look(arr, by_id[d["id"]], layout), heart))
         except (KeyError, TypeError, ValueError) as e:
             return None, usages, f"답 형식이 다름: {e!r}"
     svg, moved = LT.fix_hearts(LT._merge(None, "".join(parts), w, h), files, [r.box for r in rs])
