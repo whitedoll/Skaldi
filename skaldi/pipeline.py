@@ -23,7 +23,7 @@ from .frontmatter import find as find_frontmatter
 from .glossary import glossary_paths, glossary_prompt, load_glossary
 from .llm import TOKENS, make_client
 from .rows import find_rows, group_says, keep_printed
-from .ocr import COLUMNS_RECHECK, columns_better, columns_fit, cross_check, crop_region, dots_over_strokes, drop_added_close, make_ocr, ocr_agreement, only_dots_added, reads_as_text
+from .ocr import COLUMNS_RECHECK, columns_better, columns_fit, cross_check, crop_region, dots_over_strokes, drop_added_close, make_ocr, ocr_agreement, only_dots_added, reads_as_text, reread_tight
 from .memory import StoryMemory
 from .order import classify_styles, order_and_classify, order_by_panels, pixel_style_check, pixel_styles
 from .page import Page, Region
@@ -443,6 +443,10 @@ class Pipeline:
             r.ocr_backend = ocr.name
         if fill_bubbles:
             from .layout import BUBBLE_NOTE
+            for r in page.regions:
+                if r.notes == BUBBLE_NOTE and r.ocr_conf is not None and not reads_as_text(r.text_ja, r.ocr_conf):
+                    if again := reread_tight(ocr, image, r.box):
+                        (r.text_ja, r.ocr_alt), r.ocr_conf = again[0], round(again[1], 3)
             kept = [r for r in page.regions if r.notes != BUBBLE_NOTE or reads_as_text(r.text_ja, r.ocr_conf)]
             if len(kept) < len(page.regions):
                 page.regions = kept

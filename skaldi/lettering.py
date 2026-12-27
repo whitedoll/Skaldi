@@ -95,16 +95,56 @@ def signature(rs: list[Region]) -> str:
     return hashlib.sha1(raw.encode("utf-8")).hexdigest()[:16]
 
 
+def bubble_inside(lum: np.ndarray, r: Region, bubble: np.ndarray | None) -> np.ndarray | None:
+    """말풍선 테두리 안쪽(페이지 크기 bool, 글자 자리 포함). 밝은 바탕이 어두운 테두리로 닫혀 있지 않으면 None.
+    bubble 은 분할 모델의 말풍선 마스크. 테두리에 붙은 글자는 안쪽에서 빠지므로 이 마스크로 채운다."""
+    x1, y1, x2, y2 = r.box
+    h, w = lum.shape
+    pad = max(x2 - x1, y2 - y1) + 8             # 붙은 말풍선 둘이 이어져 있어도 함께 들어오는 폭
+    ox, oy = max(0, x1 - pad), max(0, y1 - pad)
+    light = (lum[oy:min(h, y2 + pad), ox:min(w, x2 + pad)] >= 140).astype(np.uint8)
+    n, lab, st, _ = cv2.connectedComponentsWithStats(light, connectivity=4)
+    if n < 2:
+        return None
+    i = 1 + int(np.argmax(np.bincount(lab[y1 - oy:y2 - oy, x1 - ox:x2 - ox].ravel(), minlength=n)[1:]))
+    x, y, bw, bh = (int(v) for v in st[i, :4])
+    if x == 0 or y == 0 or x + bw == light.shape[1] or y + bh == light.shape[0]:
+        return None
+    cnts, _ = cv2.findContours((lab == i).astype(np.uint8), cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_NONE)
+    body = cv2.drawContours(np.zeros_like(light), cnts, -1, 1, -1)
+    if body.sum() < 0.6 * (x2 - x1) * (y2 - y1):
+        return None                             # 글자 획 사이나 그림 조각이다
+    if bubble is not None:
+        edge = 2 * max(3, int(0.004 * w)) + 1
+        body |= cv2.erode((bubble > 0).astype(np.uint8), np.ones((edge, edge), np.uint8))[
+            oy:oy + light.shape[0], ox:ox + light.shape[1]]
+    out = np.zeros((h, w), bool)
+    out[oy:oy + light.shape[0], ox:ox + light.shape[1]] = body > 0
+    return out
+
+
 def erase_mask(image: np.ndarray, rs: list[Region], layout: list[dict] | None) -> np.ndarray:
-    """지울 자리(0/255). 영역과 겹치는 분할 모델 글자·효과음 다각형, 없으면 영역 안의 잉크 조각."""
+    """지울 자리(0/255). 영역과 겹치는 분할 모델 글자·효과음 다각형, 없으면 영역 안의 잉크 조각.
+    테두리가 닫힌 말풍선에서는 그 안쪽만 지워 말풍선을 남긴다."""
     from . import layout as L
     from .columns import ink_glyph_mask
 
     h, w = image.shape[:2]
-    m = np.zeros((h, w), np.uint8)
+    lum = image.astype(np.float32) @ np.array([0.299, 0.587, 0.114], np.float32)
+    k = max(3, int(0.008 * w) | 1)
+    bubbles = L.bubble_masks(layout, (h, w)) if any(r.kind == "bubble_text" for r in rs) else []
+
+    def grow(m: np.ndarray) -> np.ndarray:
+        grown = cv2.dilate(m, np.ones((k, k), np.uint8))
+        m = m | (grown & (((lum > 190) | (lum < 90)).astype(np.uint8) * 255))
+        return m | (cv2.dilate(m, np.ones((5, 5), np.uint8)) & grown)
+
+    total = np.zeros((h, w), np.uint8)
     for r in rs:
+        m = np.zeros((h, w), np.uint8)
         x1, y1, x2, y2 = r.box
-        got = False
+        got = whole = False
+        bubble = L.bubble_for(r.box, bubbles) if r.kind == "bubble_text" else None
         for it in layout or []:
             if it.get("cls") not in ("text", "onomatopoeia", "sfx") or float(it.get("conf", 0)) < 0.2:
                 continue
@@ -114,6 +154,9 @@ def erase_mask(image: np.ndarray, rs: list[Region], layout: list[dict] | None) -
             inter = max(0, min(x2, bx[2]) - max(x1, bx[0])) * max(0, min(y2, bx[3]) - max(y1, bx[1]))
             if inter >= 0.3 * max(1, (bx[2] - bx[0]) * (bx[3] - bx[1])) or inter >= 0.5 * max(1, (x2 - x1) * (y2 - y1)):
                 pm = L.rasterize(it, (h, w))
+                if bubble is not None and ((pm > 0) & (bubble > 0)).sum() >= 0.8 * (bubble > 0).sum():
+                    whole = True                # 말풍선 모양을 통째로 글자로 잡은 것이다(Hanamaru 25쪽 おッ♥)
+                    continue
                 pad = int(0.15 * max(x2 - x1, y2 - y1))
                 clip = np.zeros_like(pm)
                 clip[max(0, y1 - pad):y2 + pad, max(0, x1 - pad):x2 + pad] = 255
@@ -124,13 +167,51 @@ def erase_mask(image: np.ndarray, rs: list[Region], layout: list[dict] | None) -
             cx1, cy1, cx2, cy2 = max(0, x1 - pad), max(0, y1 - pad), min(w, x2 + pad), min(h, y2 + pad)
             ink = ink_glyph_mask(image[cy1:cy2, cx1:cx2], inner=(x1 - cx1, y1 - cy1, x2 - cx1, y2 - cy1))
             m[cy1:cy2, cx1:cx2] |= ink.astype(np.uint8) * 255
-    if not m.any():
-        return m
+        if not m.any():
+            continue
+        m = grow(m)
+        inside = bubble_inside(lum, r, bubble) if r.kind == "bubble_text" else None
+        if inside is not None:
+            m = np.where(inside, m, 0).astype(np.uint8)
+            # 글자 마스크가 놓친 획을 채운다(ほ 의 굵은 왼쪽 획이 남았다). 가는 것은 말풍선 바탕의 빗금일 수 있어 두고 간다
+            near = np.zeros_like(inside)
+            near[max(0, y1 - 4):y2 + 4, max(0, x1 - 4):x2 + 4] = True
+            ink = ((lum < 140) & inside & near).astype(np.uint8)
+            thick = cv2.distanceTransform(cv2.copyMakeBorder(ink, 1, 1, 1, 1, cv2.BORDER_CONSTANT), cv2.DIST_L2, 3)[1:-1, 1:-1]
+            least = 0.5 * float(thick[m > 0].max(initial=0))
+            n, lab, _, _ = cv2.connectedComponentsWithStats(ink, connectivity=8)
+            for c in range(1, n):
+                part = lab == c
+                if (m[part] > 0).mean() < 0.9 and (whole or thick[part].max() >= least):
+                    m |= cv2.dilate(part.astype(np.uint8), np.ones((5, 5), np.uint8)) * 255
+            m = np.where(inside, m, 0).astype(np.uint8)
+        total |= m
+    return total
+
+
+def closed_inside(image: np.ndarray, r: Region, layout: list[dict] | None) -> np.ndarray | None:
+    """영역이 테두리가 닫힌 밝은 말풍선 안이면 그 안쪽(bubble_inside)."""
+    from . import layout as L
+
+    if r.kind != "bubble_text":
+        return None
     lum = image.astype(np.float32) @ np.array([0.299, 0.587, 0.114], np.float32)
-    k = max(3, int(0.008 * w) | 1)
-    grown = cv2.dilate(m, np.ones((k, k), np.uint8))
-    m = m | (grown & (((lum > 190) | (lum < 90)).astype(np.uint8) * 255))
-    return m | (cv2.dilate(m, np.ones((5, 5), np.uint8)) & grown)
+    return bubble_inside(lum, r, L.bubble_for(r.box, L.bubble_masks(layout, lum.shape)))
+
+
+def _paint_flat(a: np.ndarray, out: np.ndarray, mask: np.ndarray, inside: np.ndarray) -> None:
+    """바탕이 고른 말풍선은 지울 자리를 그 색으로 칠하고 mask 에서 뺀다. 인페인팅은 테두리 색이 번져 회색 얼룩을 남긴다."""
+    # 테두리 곁의 흐린 픽셀과 다른 글자는 바탕을 재는 데서 뺀다
+    clear = (cv2.erode(inside.astype(np.uint8), np.ones((7, 7), np.uint8)) > 0) & (cv2.dilate(mask, np.ones((5, 5), np.uint8)) == 0)
+    px = a[clear].astype(np.int16)
+    if len(px) < 50:
+        return
+    bg = np.median(px, axis=0)
+    if (np.abs(px - bg).max(axis=1) <= 12).mean() < 0.9:
+        return
+    spot = inside & (mask > 0)
+    out[spot] = bg.astype(np.uint8)
+    mask[spot] = 0
 
 
 def erase(cfg: Config, eraser, original: Image.Image, rendered: Image.Image, page: Page,
@@ -140,11 +221,17 @@ def erase(cfg: Config, eraser, original: Image.Image, rendered: Image.Image, pag
     mask = erase_mask(a, rs, page.layout)
     if not mask.any():
         return rendered
+    out = np.asarray(rendered.convert("RGB")).copy()
+    for r in rs:
+        if (inside := closed_inside(a, r, page.layout)) is not None:
+            _paint_flat(a, out, mask, inside)
+    if not mask.any():
+        return Image.fromarray(out)
     e = cfg.erase
     old = (e.lama_size, e.lama_feather)
     e.lama_size, e.lama_feather = cfg.review.letter_lama_size, max(2, e.lama_feather)
     try:
-        return Image.fromarray(eraser._inpaint(np.asarray(rendered.convert("RGB")).copy(), mask))
+        return Image.fromarray(eraser._inpaint(out, mask))
     finally:
         e.lama_size, e.lama_feather = old
 

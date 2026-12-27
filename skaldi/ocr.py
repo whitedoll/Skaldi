@@ -152,6 +152,21 @@ def ocr_agreement(a: str, b: str) -> float:
     return SequenceMatcher(None, na, nb, autojunk=False).ratio()
 
 
+REREAD_PADDING = 2      # 보탠 말풍선 글의 두 판독이 어긋나면 여백을 이만큼으로 줄여 다시 읽는다
+REREAD_SURE = 0.8       # 다시 읽은 것은 이만큼 맞아야 받는다
+
+
+def reread_tight(ocr, image: Image.Image, box: list[int]) -> tuple[tuple[str, str], float] | None:
+    """여백을 줄여 다시 읽은 (두 판독, 일치도). 이번에도 어긋나면 None.
+
+    한 글자 외침은 っ·♡ 를 빼면 견줄 글자가 하나뿐이라 한쪽만 틀려도 일치도가 0 이다. 여백에 테두리가 들면 CharSpot 이
+    お 를 ば 로 읽었다(Hanamaru 25쪽 おッ♡). 240쪽에서 버린 27곳 중 2곳(おッ, あッ)이 살아났고 잘못 받은 것은 없었다.
+    여백을 아예 없애면 획이 잘려 엉뚱한 글(トニクン)까지 받았다."""
+    pair = ocr.read_pair(crop_region(image, box, REREAD_PADDING))
+    conf = ocr_agreement(*pair)
+    return (pair, conf) if conf >= REREAD_SURE and reads_as_text(pair[0], conf) else None
+
+
 def reads_as_text(text: str, conf: float | None, least: float = 0.5) -> bool:
     """약한 근거로 보탠 자리가 정말 글자로 읽혔나. 기호뿐이거나(♡, 〜) 두 판독이 어긋나면 아니다.
     가로 막대로만 된 글자는 검열 막대를 읽은 것이다(두 모델이 똑같이 'ニー' 로 읽었다)."""
