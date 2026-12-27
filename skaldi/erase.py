@@ -19,6 +19,7 @@ from .config import Config
 from .layout import bubble_for, bubble_masks, limit_to_text, text_mask
 from .order import _SOLID_MARKS, pixel_style_check
 from .page import Page, Region
+from .placement import free_false_bubbles
 from .skew import line_count, rotated_body, rotated_extent, text_angle
 from .textfit import fit_polygon, fit_text, fit_vertical, natural_width, source_font_size
 
@@ -858,6 +859,9 @@ class Eraser:
         lama_mask = np.zeros((h, w), np.uint8)
         e = self.cfg.erase
         src = img.copy() if e.bubble_wipe else None   # 말풍선 테두리를 원본에서 되살릴 때 쓴다
+
+        if self.cfg.render.free_place:
+            free_false_bubbles(page, img)
 
         # 기울기는 지우기 전 원본에서 잰다 (지우는 도중에는 이웃 글자가 이미 사라져 있을 수 있다)
         orig_gray = cv2.cvtColor(img, cv2.COLOR_RGB2GRAY)

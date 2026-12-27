@@ -116,6 +116,10 @@ class RenderCfg(BaseModel):
     free_vertical_min_len: float = 16   # 가장 긴 열이 이 글자 수 이상일 때만 위 방식을 쓴다(짧으면 늘 가로쓰기)
     free_line_chars: int = 7            # horizontal 에서 한 줄에 원문 글자 크기로 이만큼은 들어가게 넓히려 한다
                                         # (이웃 글자·페이지 끝까지만)
+    # 말풍선 밖 대사·나레이션을 사람이 식자하듯 놓는다: 원문보다 조금 큰 가로 덩어리로 만들어 근처의 빈 그림 위로 옮기고,
+    # 한 상자의 여러 사람 말은 나눠 쓴다(placement.py). 끄면 원문 상자 안에 맞춘다. 세로로 쓰는 글에는 안 쓰인다
+    free_place: bool = False
+    free_grow: float = 1.2              # free_place 일 때 글자 크기 목표 = 원문 글자 크기의 이 배 (자리가 없으면 줄인다)
     free_group_floor: float = 0.7       # 원문 크기가 같은 세로 글끼리 크기를 맞출 때, 원문 크기의 이 배 밑으로는 안 내림
     bubble_group_floor: float = 0.8     # 원문 크기가 같은 말풍선 대사끼리 크기를 맞출 때, 기준 크기의 이 배 밑으로는 안 내림 (0이면 끔)
     overlap_vertical: str = "short"     # 좌우로 붙은 말풍선을 나눠 좁고 길어진 자리: short(한 열에 드는 짧은 웃음·외침만 세로)

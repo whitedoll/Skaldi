@@ -12,6 +12,7 @@ from ..config import Config
 from ..erase import poly_mask, region_target_box
 from ..normalize import normalize_ko
 from ..page import Page, Region
+from ..placement import LINE, place
 from ..textfit import (HALF_CELL_PUNCT, column_steps, fit_polygon, fit_text, fit_vertical, font, has_glyph,
                        source_font_size, split_runs, split_variation, text_width, unsupported)
 
@@ -108,6 +109,10 @@ class PillowRenderer:
                 cleaned = "".join(ch for ch in r.text_ko if ch not in bad)
                 page.warnings.append(f"글꼴에 없는 글자를 빼고 그림 (id={r.id}): {bad}")
                 r.text_ko = re.sub(r"\s{2,}", " ", cleaned).strip() or r.text_ko
+        for r in todo:
+            r.placed = None
+        if rc.free_place:
+            todo = self._draw_free(img, clean, original, page, todo)
         self._measure_source(todo, base, original)
         caps = self._group_caps(page, base, minimum)
         free = self._free_caps(page, todo, base, minimum)
@@ -118,6 +123,53 @@ class PillowRenderer:
                 cap = bubble[id(r)] if cap is None else min(cap, bubble[id(r)])
             self._draw_region(img, r, page, base, minimum, cap=cap)
         return img
+
+    def _draw_free(self, img: Image.Image, clean: Image.Image, original: Image.Image, page: Page,
+                   todo: list[Region]) -> list[Region]:
+        """말풍선 밖 대사·나레이션을 근처 빈자리에 가로 덩어리로 그린다(placement.py). 예전 방식으로 그릴 나머지를 돌려준다."""
+        # 여러 열에 걸친 긴 글은 라벨로 분류됐어도 대사다(014쪽: 대사 가운데 세 열만 라벨로 남아 따로 놀았다)
+        free = [r for r in todo if r.kind == "free_text"
+                and (r.category in ("dialogue", "narration") or r.category == "label" and is_vertical_block(r.box)
+                     and r.w() > 0.035 * page.width and len(r.text_ja) >= 16)
+                and r.writing in ("auto", "hcols") and not (r.angle and r.rot_box)]
+        rc = self.cfg.render
+        # 글꼴이 다르면 폭도 다르므로 글꼴마다 재야 하지만, 자리는 한 번에 정해야 서로 비킨다. 폭은 기본 글꼴로 재고
+        # match_font 로 글꼴이 달라진 글은 예전 방식으로 둔다
+        plain = self.pick_font(Region(id=-1, kind="free_text", box=[0, 0, 1, 1]))[0]
+        free = [r for r in free if self.pick_font(r)[0] == plain]
+        if not free:
+            return todo
+        try:
+            pieces = place(clean, original, page, free, plain, self.fallback_path, rc.free_grow)
+        except Exception as e:  # noqa: BLE001 - 자리를 못 정해도 예전 방식으로 그릴 수 있다
+            page.warnings.append(f"말풍선 밖 글 자리 찾기 실패, 원문 자리에 그림: {e}")
+            return todo
+        for p in pieces:
+            r, (x1, y1, x2, y2) = p.region, p.at
+            look = r
+            if p.rgb and not r.color_fix:           # 말마다 잰 원문 색. 무채색이면 검정 글자에 흰 외곽선
+                look = r.model_copy(update={"text_rgb": p.rgb, "outline_rgb": None, "text_color": "outline"})
+            fill, stroke = self.colors(look)
+            ow = max(1, round(p.size * rc.stroke_ratio)) if rc.stroke_ratio > 0 else 0
+            pad = ow + 2
+            ss = 3 if p.size < rc.supersample_below else 1      # 작은 글자는 크게 그려 줄인다(계단 현상)
+            S, W, H = p.size * ss, x2 - x1 + 2 * pad, y2 - y1 + 2 * pad
+            stroke_m = Image.new("L", (W * ss, H * ss), 0) if ow else None
+            fill_m = Image.new("L", (W * ss, H * ss), 0)
+            for i, line in enumerate(p.lines):
+                lw = text_width(line, plain, S, self.fallback_path)
+                self._glyph_masks(stroke_m, fill_m, (W * ss - lw) / 2, (pad + i * int(p.size * LINE)) * ss, line,
+                                  plain, S, ow * ss, 0)
+            if ss > 1:
+                stroke_m = stroke_m.resize((W, H), Image.LANCZOS) if stroke_m is not None else None
+                fill_m = fill_m.resize((W, H), Image.LANCZOS)
+            if stroke_m is not None:
+                img.paste(stroke, (x1 - pad, y1 - pad), stroke_m)
+            img.paste(fill, (x1 - pad, y1 - pad), fill_m)
+            r.placed = (r.placed or []) + [[x1, y1, x2, y2]]
+            r.font_size, r.src_font_size, r.overflow, r.vertical = p.size, int(p.glyph), False, False
+        done = {id(p.region) for p in pieces}
+        return [r for r in todo if id(r) not in done]
 
     def _free_caps(self, page: Page, todo: list[Region], base: int, minimum: int) -> dict[int, int]:
         """원문 글자 크기가 비슷한 말풍선 밖 세로 글은 번역문도 같은 크기로 맞춘다. {id(r): 상한}

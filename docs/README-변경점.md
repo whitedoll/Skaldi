@@ -30,6 +30,7 @@
 - **인식 결과 교정**: 세로 말줄임표를 쌍점으로 읽는 버릇(`：` → `…`), `♀` 를 `９` 로 읽는 버릇을 되돌린다.
 - **글자 크기 맞추기**: `render.bubble_group_floor`(말풍선 대사), `render.free_group_floor`(말풍선 밖 세로 글), `render.group_floor`(겹친 말풍선 묶음).
 - **원문 크기 따라가기**: `render.match_size`, `render.src_font_scale`(0.79).
+- **말풍선 밖 글 자리 옮기기**: `render.free_place`(config.yaml 에서 켬), `render.free_grow`(1.2). 원문 상자에 가두지 않고 같은 칸의 덜 복잡한 그림 위에 가로 덩어리로 놓는다.
 - **세로쓰기 선택**: `render.free_vertical`, `free_vertical_min_len`, `overlap_vertical`, `vertical_short_len`, `overlap_layout`.
 - **글꼴 매핑·보정**: `render.fonts`(계열_굵기별 파일), `render.font_scale`(손글씨 1.42배), `fake_bold_styles`.
 - **GUI 내보내기 탭**과 진행 막대(옛 README에도 일부 있으나 흩어져 있었다).

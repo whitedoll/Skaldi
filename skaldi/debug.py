@@ -54,7 +54,10 @@ def debug_image(rendered: Image.Image, page: Page, font_path: str | None = None)
         if r.body_box:
             draw.rectangle(r.body_box, outline=BODY_COLOR, width=w)
         draw.rectangle(r.box, outline=BOX_COLOR if r.render else SKIP_COLOR, width=w)
-        if r.render and r.poly:
+        if r.render and r.placed:
+            for b in r.placed:
+                draw.rectangle(b, outline=TARGET_COLOR, width=w + 1)
+        elif r.render and r.poly:
             draw.line([tuple(p) for p in r.poly] + [tuple(r.poly[0])], fill=POLY_COLOR, width=w + 1)
         elif r.render and r.target_box:
             draw.rectangle(r.target_box, outline=TARGET_COLOR, width=w + 1)
