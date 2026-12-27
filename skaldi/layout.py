@@ -255,6 +255,95 @@ def missed_text(items: list[dict] | None, boxes: list[list[int]], shape: tuple[i
     return out
 
 
+BUBBLE_NOTE = "말풍선 글 보충"
+ENCLOSED_TOL = 40           # 바탕과 이만큼까지 밝기가 다른 픽셀을 말풍선 안쪽으로 본다
+
+
+def enclosing_bubble(lum: np.ndarray, box: list[int], ink: np.ndarray) -> list[int] | None:
+    """글자 상자를 닫힌 테두리가 둘러싸면 그 안쪽의 상자, 아니면 None. ink 는 페이지 크기 글자 마스크.
+
+    글자 둘레의 바탕색에서 번져 나가, 상자를 절반쯤 넓힌 창의 가장자리에 닿으면 열린 그림 위로 본다. 분할 모델이 말풍선을
+    못 본 약한 후보 75곳: 받은 것은 모두 말풍선이었고, 그림 위 효과음 45곳은 하나도 받지 않았다. 대신 말풍선의
+    절반 남짓(칸 밖으로 잘린 것, 이웃 흰 바탕과 이어진 것)은 놓친다."""
+    x1, y1, x2, y2 = box
+    H, W = lum.shape
+    m = max(x2 - x1, y2 - y1) // 2 + 4
+    ox, oy = max(0, x1 - m), max(0, y1 - m)
+    g = lum[oy:min(H, y2 + m), ox:min(W, x2 + m)].astype(np.int16)
+    k = ink[oy:min(H, y2 + m), ox:min(W, x2 + m)] > 0
+    inside = np.zeros(g.shape, bool)
+    inside[y1 - oy:y2 - oy, x1 - ox:x2 - ox] = True
+    near = cv2.dilate(k.astype(np.uint8), np.ones((3, 3), np.uint8)) > 0
+    ring = (cv2.dilate(near.astype(np.uint8), np.ones((7, 7), np.uint8)) > 0) & ~near & inside
+    if ring.sum() < 20 or not k.any():
+        return None
+    bg = float(np.median(g[ring]))
+    same = np.abs(g - bg) <= ENCLOSED_TOL
+    if same[ring].mean() < 0.65:                            # 바탕이 고르지 않으면 그림 위다
+        return None
+    n, lab, st, _ = cv2.connectedComponentsWithStats(
+        cv2.erode((same | near).astype(np.uint8), np.ones((3, 3), np.uint8)), connectivity=4)
+    if n < 2:
+        return None
+    i = 1 + int(np.argmax(np.bincount(lab[inside], minlength=n)[1:]))
+    x, y, w, h, area = (int(v) for v in st[i])
+    if x == 0 or y == 0 or x + w == g.shape[1] or y + h == g.shape[0] or area < 0.5 * inside.sum():
+        return None
+    body = cv2.dilate((lab == i).astype(np.uint8), np.ones((5, 5), np.uint8)) > 0
+    if (k & body).sum() < 0.95 * k.sum():                   # 이웃 글자까지 걸친 창이면 가를 수 없다
+        return None
+    return [ox + x, oy + y, ox + x + w, oy + y + h]
+
+
+def missed_bubbles(items: list[dict] | None, weak: list, boxes: list[list[int]], lum: np.ndarray
+                   ) -> list[tuple[list[int], list[int]]]:
+    """탐지기가 놓친 말풍선 글의 (글자 상자, 말풍선 상자)들. weak 는 탐지기의 약한 후보(Detector.detect_weak).
+
+    굵은 손글씨가 한두 자 든 작은 말풍선(フッ♡, イクッ♡, セックス)은 탐지 점수가 0.05~0.29 로 낮다. 기준만 내리면 얼굴·귀·
+    배경이 들어온다(약한 후보 중 분할 모델이 글자로 안 본 39곳은 대부분 그림이었다). 그래서 분할 모델이 글자나 효과음으로
+    본 곳만, 말풍선 안이라는 근거가 있을 때 받는다: 분할 모델의 말풍선 안이거나(49곳 중 46곳이 말풍선 글),
+    닫힌 테두리가 둘러쌌거나(enclosing_bubble). 분할 모델이 말풍선과 글자를 모두 봤으면 탐지 후보가 없어도 받는다."""
+    from .detect import contain_ratio, iou
+
+    glyphs = [it for it in items or [] if it["cls"] in ("text", "onomatopoeia")]
+    if not glyphs:
+        return []
+    bubbles = [it["box"] for it in items if it["cls"] == "bubble"]
+    ink = text_mask(items, lum.shape)
+    taken = [list(b) for b in boxes]
+    out: list[tuple[list[int], list[int]]] = []
+
+    def free(b: list[int]) -> bool:
+        return not any(contain_ratio(b, t) > 0.5 or contain_ratio(t, b) > 0.5 for t in taken)
+
+    def around(b: list[int], outer: list[list[int]]) -> list[int] | None:
+        return max((o for o in outer if contain_ratio(b, o) > 0.6), key=lambda o: iou(b, o), default=None)
+
+    def take(b: list[int], bubble: list[int]) -> None:
+        out.append((b, bubble))
+        taken.append(b)
+
+    weak_bubbles = [d.box for d in weak if d.label == "bubble"]
+    for d in sorted((d for d in weak if d.label == "text_bubble"), key=lambda d: -d.score):
+        if not free(d.box) or not any(contain_ratio(g["box"], d.box) > 0.6 or contain_ratio(d.box, g["box"]) > 0.6
+                                      for g in glyphs):
+            continue
+        seg = around(d.box, bubbles)
+        if seg:
+            # 붙은 말풍선 둘을 분할 모델이 하나로 보기도 한다. 탐지기의 말풍선이 있으면 그쪽이 하나하나에 맞는다
+            take(d.box, around(d.box, weak_bubbles) or seg)
+        elif body := enclosing_bubble(lum, d.box, ink):
+            take(d.box, body)
+    for b in bubbles:
+        if any(contain_ratio(t, b) > 0.5 for t in taken):   # 이미 글이 있는 말풍선의 곁다리 글자는 두고 간다
+            continue
+        inner = [g["box"] for g in glyphs if contain_ratio(g["box"], b) > 0.8 and free(g["box"])]
+        if inner:
+            a = np.array(inner)
+            take([int(v) for v in (*a[:, :2].min(0), *a[:, 2:].max(0))], b)
+    return out
+
+
 def text_mask(items: list[dict] | None, shape: tuple[int, int]) -> np.ndarray | None:
     """글자·효과음 마스크를 합친 페이지 크기 마스크(0/255). 없으면 None."""
     if not items:

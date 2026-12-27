@@ -152,6 +152,12 @@ def ocr_agreement(a: str, b: str) -> float:
     return SequenceMatcher(None, na, nb, autojunk=False).ratio()
 
 
+def reads_as_text(text: str, conf: float | None, least: float = 0.5) -> bool:
+    """약한 근거로 보탠 자리가 정말 글자로 읽혔나. 기호뿐이거나(♡, 〜) 두 판독이 어긋나면 아니다.
+    가로 막대로만 된 글자는 검열 막대를 읽은 것이다(두 모델이 똑같이 'ニー' 로 읽었다)."""
+    return bool(_norm(text).strip("ニ二一三ミ")) and (conf is None or conf >= least)
+
+
 def only_dots_added(text: str, longer: str) -> bool:
     """longer 가 text 의 앞뒤에 말줄임표만 더한 글인가."""
     marks = "．。…・ "

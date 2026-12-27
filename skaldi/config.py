@@ -177,6 +177,9 @@ class LayoutCfg(BaseModel):
     # 탐지기가 놓친 글 덩어리를 모델 글자 마스크로 찾아 영역으로 보탠다. 손글씨 효과음도 잡혀서 auto(None)는
     # 가로쓰기(render.free_vertical: horizontal)일 때만 켠다. true/false 로 적으면 그 값을 따른다
     fill_missed: bool | None = None
+    # 탐지기가 놓친 작은 손글씨 말풍선을, 분할 모델이 글자로 봤고 말풍선 안이라는 근거도 있을 때만 보탠다(layout.missed_bubbles)
+    fill_bubbles: bool = True
+    bubble_text_min: float = 0.05       # 이때 살펴볼 탐지 후보의 최저 점수. 이 점수만으로 받지는 않는다
 
     @field_validator("fill_missed", mode="before")
     @classmethod
@@ -252,6 +255,7 @@ class ReviewCfg(BaseModel):
                                         # GUI '손글씨를 로컬 모델로', CLI --letter-local/--no-letter-local
     letter_sounds: bool = False         # 검수 없이 로컬만으로 그릴 때 동작·사물 소리(もにゅ, ズプ)도 번역할까. false 면 원본을 두고
                                         # 신음·외침·말만 그린다. 그림을 보는 page 검수에는 쓰이지 않는다(검수가 정한다)
+    letter_bubble_sounds: bool = True   # 말풍선 안의 소리(くぽっ, レロ)는 letter_sounds 가 false 여도 번역해 그린다
     letter_local_model: str = "hf.co/unsloth/gemma-4-26B-A4B-it-qat-GGUF:UD-Q4_K_XL"   # 굵기·기울기는 원문을 재서 맞춘다. qwen3.8 27B Q2 와 모양이 비슷하고 두 배 빠르다
     letter_local_ctx: int = 8192        # 늘리면 GPU 에 덜 올라가 느려진다
     letter_claude_area: float = 0.02    # 영역 하나가 페이지의 이 비율 이상인 장은 Claude 가 그린다(실측 396장 중 11%). 0 이면 끔

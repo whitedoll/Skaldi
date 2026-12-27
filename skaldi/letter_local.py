@@ -353,13 +353,15 @@ def ask_sounds(cfg: Config, client, pages: list[Page]) -> None:
 
 def mark(cfg: Config, page: Page, original: Image.Image) -> int:
     """그릴 수 있는 효과음·신음을 손글씨로 그리도록 표시하고 그 수를 돌려준다. letter_sounds 가 꺼져 있으면
-    동작·사물 소리는 원본을 둔다(글자만 보고 옮기면 장면과 안 맞는다). 예전에 표시한 것도 다시 정한다."""
+    동작·사물 소리는 원본을 둔다(글자만 보고 옮기면 장면과 안 맞는다). 말풍선 안의 것은 letter_bubble_sounds 를 따른다.
+    예전에 표시한 것도 다시 정한다."""
     from .erase import measure_text_style
     from .review import _extra_colors
 
     arr, n = np.asarray(original.convert("RGB")), 0
     for r in _drawable(page):
-        if not cfg.review.letter_sounds and r.sound is not False:
+        in_bubble = r.kind == "bubble_text" and cfg.review.letter_bubble_sounds
+        if not (cfg.review.letter_sounds or in_bubble) and r.sound is not False:
             r.render, r.erase, r.lettering, r.color_fix, r.outline_fix = False, "none", None, None, None
             continue
         n += 1

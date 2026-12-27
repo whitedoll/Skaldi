@@ -52,13 +52,22 @@ class Detector:
         )
         self.model = RTDetrV2ForObjectDetection.from_pretrained(cfg.repo).to(self.device).eval()
 
-    @torch.inference_mode()
     def detect(self, image: Image.Image) -> list[Det]:
+        return dedupe(self._raw(image, self.cfg.threshold))
+
+    def detect_weak(self, image: Image.Image, weak: float) -> tuple[list[Det], list[Det]]:
+        """(detect 와 같은 결과, 점수가 weak 이상인 모든 후보). 모델은 한 번만 돈다. 약한 후보에는 얼굴·귀·배경이 많아
+        그대로 쓰지 않고 layout.missed_bubbles 가 분할 모델과 맞춰 본다."""
+        raw = self._raw(image, min(weak, self.cfg.threshold))
+        return dedupe([d for d in raw if d.score > self.cfg.threshold]), dedupe(raw)
+
+    @torch.inference_mode()
+    def _raw(self, image: Image.Image, threshold: float) -> list[Det]:
         img = image.convert("RGB")
         inputs = self.proc(images=img, return_tensors="pt").to(self.device)
         out = self.model(**inputs)
         res = self.proc.post_process_object_detection(
-            out, threshold=self.cfg.threshold, target_sizes=[img.size[::-1]]
+            out, threshold=threshold, target_sizes=[img.size[::-1]]
         )[0]
         dets: list[Det] = []
         w, h = img.size
@@ -69,7 +78,7 @@ class Detector:
             if x2 - x1 < 4 or y2 - y1 < 4:
                 continue
             dets.append(Det(LABELS.get(int(label), "unknown"), [x1, y1, x2, y2], float(score)))
-        return dedupe(dets)
+        return dets
 
 
 def _area(b: list[int]) -> int:

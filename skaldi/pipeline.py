@@ -23,7 +23,7 @@ from .frontmatter import find as find_frontmatter
 from .glossary import glossary_paths, glossary_prompt, load_glossary
 from .llm import TOKENS, make_client
 from .rows import find_rows, group_says, keep_printed
-from .ocr import columns_fit, cross_check, crop_region, dots_over_strokes, make_ocr, ocr_agreement, only_dots_added
+from .ocr import columns_fit, cross_check, crop_region, dots_over_strokes, make_ocr, ocr_agreement, only_dots_added, reads_as_text
 from .memory import StoryMemory
 from .order import classify_styles, order_and_classify, order_by_panels, pixel_style_check, pixel_styles
 from .page import Page, Region
@@ -359,7 +359,10 @@ class Pipeline:
         t0 = time.time()
 
         emit("stage", name="탐지")
-        dets = self.detector.detect(image)
+        lc = self.cfg.layout
+        fill_bubbles = lc.enabled and lc.fill_bubbles
+        dets, weak = (self.detector.detect_weak(image, lc.bubble_text_min) if fill_bubbles
+                      else (self.detector.detect(image), []))
         regions = [
             Region(id=i, kind="bubble_text" if d.label == "text_bubble" else "free_text",
                    box=d.box, bubble_box=bubble, score=round(d.score, 3))
@@ -374,6 +377,10 @@ class Pipeline:
         regions = split_by_color(image, merge_free_columns(regions))
         # 놓친 글 보충은 색 나누기 뒤에 본다. 색 나누기는 열이 적은 색 묶음을 버리는데, 그 열이 상자에서 빠진 채
         # 남았다(test 011쪽 「はいっ……」 — 탐지 상자 안에 있었지만 나눈 뒤 어느 영역에도 안 들었다)
+        if layout_items is not None and fill_bubbles:
+            from .layout import BUBBLE_NOTE, missed_bubbles
+            for box, bubble in missed_bubbles(layout_items, weak, [r.box for r in regions], np.asarray(image.convert("L"))):
+                regions.append(Region(id=len(regions), kind="bubble_text", box=box, bubble_box=bubble, notes=BUBBLE_NOTE))
         if layout_items is not None and self.cfg.fill_missed():
             regions += self._missed_regions(layout_items, regions, image)
         clip_to_panel(regions, layout_items)
@@ -427,6 +434,15 @@ class Pipeline:
             except Exception as e:  # noqa: BLE001
                 page.warnings.append(f"OCR 실패 (id={r.id}): {e}")
             r.ocr_backend = ocr.name
+        if fill_bubbles:
+            from .layout import BUBBLE_NOTE
+            kept = [r for r in page.regions if r.notes != BUBBLE_NOTE or reads_as_text(r.text_ja, r.ocr_conf)]
+            if len(kept) < len(page.regions):
+                page.regions = kept
+                for i, r in enumerate(kept):
+                    r.id = i
+            if n := sum(r.notes == BUBBLE_NOTE for r in kept):
+                console.print(f"  탐지기가 놓친 말풍선 글 {n}곳을 보탭니다", style="dim")
         # 판독이 끝난 뒤에 넓힌다(줄표까지 읽히면 장음·한 일 자로 섞인다)
         for r in page.regions:
             ends = dash_ends(pixels, r.box) if r.kind == "free_text" and not r.says and sum(c.isalnum() for c in r.text_ja) >= 3 else None
