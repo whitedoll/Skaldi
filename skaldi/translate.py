@@ -1,6 +1,7 @@
 """페이지 단위 번역. 거부·순화 감지 시 재시도 모델로 자동 전환."""
 from __future__ import annotations
 
+import re
 from typing import Any
 
 from .config import Config
@@ -71,6 +72,36 @@ def _system(cfg: Config, glossary: dict) -> str:
     return base + ("\n\n" + g if g else "")
 
 
+_SAID_END = re.compile(r"[。．.…‥!！?？♥♡〜～ーっッwWｗ]\s*$")
+_QUOTE_GOES_ON = re.compile(r"\s*(?:と|って|て|の|を|が|に|で|へ|も|や|な|だ|は(?!い))")    # 「はい」と言った
+
+
+def _split_quotes(text: str) -> list[str]:
+    """한 상자에 든 여러 사람의 말을 따옴표에서 나눈다: 『何で?!』「ブハハ」 → 『何で?!』, 「ブハハ」.
+
+    한 번호로 보내면 모델이 말마다 번호를 하나씩 써서, 뒤쪽 번역이 모두 옆 번호로 밀리고 끝의 대사는 사라졌다.
+    문장 속 인용(彼は「はい」と言った)과 따옴표 안의 따옴표는 나누지 않는다. 판독이 『…」 처럼 짝을 틀리기도 해서
+    따옴표 종류는 따지지 않는다."""
+    cuts, depth = [], 0
+    for i, c in enumerate(text):
+        if c in "「『":
+            if depth == 0 and i and (text[:i].rstrip()[-1:] in ("」", "』") or _SAID_END.search(text[:i])):
+                cuts.append(i)
+            depth += 1
+        elif c in "」』":
+            depth = max(0, depth - 1)
+            if depth == 0 and not _QUOTE_GOES_ON.match(text[i + 1:]):
+                cuts.append(i + 1)
+    parts: list[str] = []
+    for a, b in zip([0, *cuts], [*cuts, len(text)]):
+        part = text[a:b].strip()
+        if parts and not re.search(r"[^\W_ー]", part):      # 문장부호만 남은 조각은 앞말에 붙인다
+            parts[-1] += part
+        elif part:
+            parts.append(part)
+    return parts or [text]
+
+
 def _prompt(regions: list[Region]) -> str:
     """번호는 영역 id 가 아니라 나열한 차례(0, 1, 2…)다. id 는 칸 순서와 어긋날 수 있는데, 뒤바뀐 번호(…5, 7, 6)로
     보내면 두 말풍선에 걸친 문장의 내용을 옆 번호에 몰아 담았다(실측 한 쪽 25번: id 6번, 차례 0번)."""
@@ -110,15 +141,34 @@ def _predict_limit(regions: list[Region], free: list[int]) -> int:
     return 300 + sum(40 + 3 * len(r.text_ja) for r in regions) + 15 * len(free)
 
 
-def _call(client, model: str, system: str, prompt: str, regions: list[Region], free: list[int]
+def _call(client, model: str, system: str, before: str, regions: list[Region], ask_kinds: bool
           ) -> tuple[dict[int, tuple[str, str]], dict[int, str]]:
-    """({번호: (번역, note)}, {번호: 종류}). 종류는 free 로 물은 말풍선 밖 글자 것만 온다."""
-    data: dict[str, Any] = client.chat_json(model, prompt, schema=_schema(len(regions), free), system=system,
-                                            num_ctx=8192, num_predict=_predict_limit(regions, free))
+    """({영역 id: (번역, note)}, {영역 id: 종류}). 종류는 ask_kinds 일 때 말풍선 밖 글자 것만 온다.
+
+    여러 사람의 말이 든 영역은 말마다 번호를 따로 줘서 묻고(_split_quotes), 답을 다시 한 영역으로 합친다."""
+    slots = [r.model_copy(update={"text_ja": part}) for r in regions for part in _split_quotes(r.text_ja)]
+    free = [i for i, s in enumerate(slots) if s.kind == "free_text"] if ask_kinds else []
+    prompt = before + _prompt(slots) + (_kinds_prompt(free) if free else "")
+    data: dict[str, Any] = client.chat_json(model, prompt, schema=_schema(len(slots), free), system=system,
+                                            num_ctx=8192, num_predict=_predict_limit(slots, free))
     kinds = {i: str(v.get("kind", "") if isinstance(v, dict) else v) for i, v in _numbered(data.get("free_kinds"))}
-    out = {i: (str(v.get("ko", "")).strip(), str(v.get("note", "ok")))
-           for i, v in _numbered(data.get("translations")) if isinstance(v, dict)}
-    return out, {i: k for i, k in kinds.items() if i in free and k in _KIND["enum"]}
+    answer = {i: (str(v.get("ko", "")).strip(), str(v.get("note", "ok")))
+              for i, v in _numbered(data.get("translations")) if isinstance(v, dict)}
+    out: dict[int, tuple[str, str]] = {}
+    out_kinds: dict[int, str] = {}
+    for r in regions:
+        mine = [i for i, s in enumerate(slots) if s.id == r.id]
+        got = [answer.get(i, ("", "ok")) for i in mine]
+        if any(looks_refused(slots[i].text_ja, ko) for i, (ko, _) in zip(mine, got)) and len(mine) > 1:
+            out[r.id] = ("", "ok")                  # 한 마디라도 빠지면 통째로 다음 모델에 다시 묻는다
+        else:
+            notes = [note for _, note in got]
+            note = next((n for n in ("unclear", "ok") if n in notes), notes[0])
+            out[r.id] = (" ".join(ko for ko, _ in got), note)
+        said = [kinds[i] for i in mine if i in free and kinds.get(i) in _KIND["enum"]]
+        if said:
+            out_kinds[r.id] = "dialogue" if "dialogue" in said else said[0]
+    return out, out_kinds
 
 
 def _ask_again(cfg: Config, client, model: str, system: str, regions: list[Region],
@@ -133,19 +183,17 @@ def _ask_again(cfg: Config, client, model: str, system: str, regions: list[Regio
              and r.ocr_conf is not None and r.ocr_conf >= cfg.ocr.min_confidence]
     if not again:
         return
-    free = [i for i, r in enumerate(again) if r.kind == "free_text"] if ask_kinds else []
     try:
-        answer, got = _call(client, model, system,
-                            _prompt(again) + (_kinds_prompt(free) if free else ""), again, free)
+        answer, got = _call(client, model, system, "", again, ask_kinds)
     except Exception:  # noqa: BLE001  다시 묻기에 실패하면 첫 답을 쓴다
         return
-    for i, r in enumerate(again):
-        ko, note = answer.get(i, ("", "unclear"))
+    for r in again:
+        ko, note = answer.get(r.id, ("", "unclear"))
         if note != "unclear" and not looks_refused(r.text_ja, ko):
             first = result[r.id][0]
             result[r.id] = (first if first and not looks_refused(r.text_ja, first) else ko, note)
-            if i in got:
-                kinds[r.id] = got[i]
+            if r.id in got:
+                kinds[r.id] = got[r.id]
 
 
 def translate_page(cfg: Config, client, page: Page, glossary: dict, ask_kinds: bool = False,
@@ -169,12 +217,8 @@ def translate_page(cfg: Config, client, page: Page, glossary: dict, ask_kinds: b
         if not pending:
             break
         try:
-            free = [i for i, r in enumerate(pending) if r.kind == "free_text"] if ask_kinds else []
-            answer, got = _call(client, model, system,
-                                before + _prompt(pending) + (_kinds_prompt(free) if free else ""), pending, free)
-            # 답의 번호(나열한 차례)를 영역 id 로 되돌린다
-            result = {r.id: answer[i] for i, r in enumerate(pending) if i in answer}
-            kinds.update({r.id: got[i] for i, r in enumerate(pending) if i in got})
+            result, got = _call(client, model, system, before, pending, ask_kinds)
+            kinds.update(got)
         except Exception as e:  # noqa: BLE001
             page.warnings.append(f"번역 호출 실패 ({model}): {e}")
             continue
