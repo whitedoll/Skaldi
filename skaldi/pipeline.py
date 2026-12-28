@@ -993,6 +993,8 @@ class Pipeline:
             # 앞장 판정을 켰는데 여기까지 온 첫 장은 표지가 아니라 본문이다. 라벨도 다른 장처럼 그린다
             apply_label_policy(page, self.cfg, is_cover=not self.cfg.frontmatter.skip and self._cover is not None
                                and src == self._cover)
+            if alone:
+                page.layout = self.layout_items(src, Image.open(src).convert("RGB"))      # 글자 색을 잴 때 쓴다
             if alone and (n := LL.mark(self.cfg, page, Image.open(src))):
                 console.print(f"  {src.name}: 효과음·신음 {n}곳은 로컬 손글씨로 그립니다", style="dim", markup=False)
             # 지우기·렌더링 단계 경고는 이번 실행에서 다시 만들어지므로 옛것을 지운다

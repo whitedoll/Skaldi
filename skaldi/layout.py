@@ -258,6 +258,9 @@ def missed_text(items: list[dict] | None, boxes: list[list[int]], shape: tuple[i
 BUBBLE_NOTE = "말풍선 글 보충"
 # 탐지기의 약한 말풍선 후보를 근거로 받는 기준(missed_bubbles): 글자 점수, 말풍선 점수, 말풍선/글자 상자 넓이 비율의 상한
 WEAK_TEXT, WEAK_BUBBLE, WEAK_SPREAD = 0.08, 0.1, 2.6
+# 탐지기가 놓친 글(missed_bubbles)은 글자 근거도 함께 보므로 말풍선 점수를 더 낮게 받는다. C100 Blue 11쪽의 말풍선이 0.07
+# 이었고, 165쪽 표본에서 0.1 보다 늘어난 다섯 곳이 모두 손글씨 말풍선이었다
+WEAK_BODY = 0.06
 ENCLOSED_TOL = 40           # 바탕과 이만큼까지 밝기가 다른 픽셀을 말풍선 안쪽으로 본다
 
 
@@ -331,7 +334,7 @@ def missed_bubbles(items: list[dict] | None, weak: list, boxes: list[list[int]],
         taken.append(b)
 
     weak_bubbles = [d.box for d in weak if d.label == "bubble"]
-    likely = [d.box for d in weak if d.label == "bubble" and d.score >= WEAK_BUBBLE]
+    likely = [d.box for d in weak if d.label == "bubble" and d.score >= WEAK_BODY]
     texts = [g["box"] for g in glyphs if g["cls"] == "text"]
 
     def weak_body(d) -> list[int] | None:

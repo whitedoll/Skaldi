@@ -1907,6 +1907,26 @@ def tinted_on_white(img: np.ndarray, box: list[int]) -> tuple[list[int], list[in
     return fill, _snap_color(np.array(halo))
 
 
+def tinted_by_mask(img: np.ndarray, box: list[int], items: list[dict] | None) -> tuple[list[int], list[int]] | None:
+    """분할 모델의 글자 픽셀로 잰 색이 '유채색 글자에 흰 둘레' 이면 (글자 색, 둘레 색), 아니면 None.
+
+    글자가 두어 자뿐이거나 기울어 세로 열을 못 찾는 손글씨에 쓴다(C100 Blue 11쪽 'ひっ!!' 가 흰 글자로 그려졌다)."""
+    m = text_mask(items, img.shape[:2])
+    if m is None:
+        return None
+    x1, y1, x2, y2 = _clip(box, img.shape[1], img.shape[0], 0)
+    crop, on = img[y1:y2, x1:x2], (m[y1:y2, x1:x2] > 0).astype(np.uint8)
+    core = cv2.erode(on, np.ones((3, 3), np.uint8)) > 0
+    ring = (cv2.dilate(on, np.ones((11, 11), np.uint8)) > 0) & (cv2.dilate(on, np.ones((5, 5), np.uint8)) == 0)
+    if core.sum() < 50 or ring.sum() < 50:
+        return None
+    fill, halo = np.median(crop[core], axis=0), np.median(crop[ring], axis=0)
+    lum = lambda c: 0.299 * c[0] + 0.587 * c[1] + 0.114 * c[2]  # noqa: E731
+    if lum(halo) < 215 or lum(fill) > 170 or max(fill) - min(fill) <= 40:
+        return None
+    return _snap_color(fill), _snap_color(halo)
+
+
 def _columns_color(img: np.ndarray, r: Region) -> None:
     """열 측정이 검은 글자·흰 테두리라고 분명히 말하면 획 측정 결과를 그것으로 바로잡는다."""
     try:
