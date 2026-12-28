@@ -363,6 +363,66 @@ def missed_bubbles(items: list[dict] | None, weak: list, boxes: list[list[int]],
     return out
 
 
+FAINT_NOTE = "흐린 말풍선"
+PALE = 0.25                 # 외곽선 너머의 이만큼이 밝으면 반투명 말풍선으로 본다
+
+
+def _pale_beyond_halo(rgb: np.ndarray, box: list[int], ink: np.ndarray) -> bool:
+    """글자의 흰 외곽선을 지나서도 바탕이 밝은가. 반투명 말풍선은 외곽선 너머까지 밝고, 그림 위 글은 외곽선만 희다."""
+    x1, y1, x2, y2 = box
+    sub = (ink[y1:y2, x1:x2] > 0).astype(np.uint8)
+    if not sub.any():
+        return False
+    far = cv2.distanceTransform(1 - sub, cv2.DIST_L2, 5) > 0.12 * min(x2 - x1, y2 - y1)
+    px = rgb[y1:y2, x1:x2][far]
+    return len(px) > 50 and float((px.min(1) > 185).mean()) >= PALE
+
+
+def faint_bubbles(regions: list, items: list[dict] | None, weak: list, rgb: np.ndarray) -> int:
+    """바탕이 비쳐 말풍선 점수가 기준에 못 미친 글에 탐지기의 약한 말풍선을 붙인다. 붙인 수를 돌려준다.
+
+    C100 Blue 13쪽: 말풍선 점수가 0.23·0.14 라 하나는 말풍선 없는 글이 되어 밖으로 나갔고, 하나는 옆의 속마음과 합쳐졌다.
+    말풍선 글인데 말풍선이 없으면 감싸는 약한 말풍선을, 말풍선 밖 글이면 탐지기가 같은 상자를 말풍선 글로도 말풍선으로도
+    봤고 분할 모델이 효과음만이 아니라 글자로도 봤으며 바탕이 밝을 때만 붙인다(조건 없이는 여섯 곳 중 다섯이 그림 위 글·
+    효과음이었다. 1190쪽 표본에서 이 조건에 든 손글씨는 13쪽의 그 말풍선뿐이다). 조판한 글일 수 있으므로 판독 뒤에 손글씨인지 확인한다(pipeline). 글 상자가 말풍선 중간에서
+    끝났으면 분할 모델이 본 글자까지 넓힌다."""
+    from .detect import contain_ratio, iou
+
+    size = lambda b: (b[2] - b[0]) * (b[3] - b[1])   # noqa: E731
+    bubbles = sorted((d for d in weak if d.label == "bubble" and d.score >= WEAK_BUBBLE), key=lambda d: -d.score)
+    inner = [d for d in weak if d.label == "text_bubble" and d.score >= WEAK_BUBBLE]
+    glyphs = [it["box"] for it in items or [] if it["cls"] in ("text", "onomatopoeia")]
+    texts = [it["box"] for it in items or [] if it["cls"] == "text"]
+    ink = text_mask(items, rgb.shape[:2])
+    n = 0
+    for r in sorted(regions, key=lambda r: r.kind == "bubble_text"):       # 상자가 딱 맞는 말풍선 밖 글부터 짝짓는다
+        if r.bubble_box or not any(contain_ratio(g, r.box) > 0.6 or contain_ratio(r.box, g) > 0.6 for g in glyphs):
+            continue
+        if r.kind == "bubble_text":
+            fit = [d for d in bubbles if contain_ratio(r.box, d.box) > 0.8 and size(d.box) <= WEAK_SPREAD * size(r.box)]
+        else:
+            fit = [d for d in bubbles if iou(r.box, d.box) > 0.8 and any(iou(r.box, t.box) > 0.8 for t in inner)]
+            if fit and not (any(contain_ratio(t, r.box) > 0.6 for t in texts) and _pale_beyond_halo(rgb, r.box, ink)):
+                continue
+        # 다른 글까지 품은 후보는 이 글의 말풍선이 아니다. 제 말풍선이 따로 있는 글은 상자가 겹쳐도 상관없다
+        fit = [d for d in fit if not any(o is not r and not (o.bubble_box and iou(o.bubble_box, d.box) < 0.5)
+                                         and contain_ratio(o.box, d.box) > 0.5 for o in regions)]
+        if not fit:
+            continue
+        body = fit[0].box
+        near = [g for g in glyphs if contain_ratio(r.box, g) > 0.6 and contain_ratio(g, body) > 0.8]
+        a = np.array([r.box, *near])
+        grown = [int(v) for v in (*a[:, :2].min(0), *a[:, 2:].max(0))]
+        r.notes = (r.notes + f" {FAINT_NOTE}({r.kind})").strip()
+        # 끝의 하트는 말풍선 아래로 조금 삐져나온다. 거기까지 지운다
+        tail = int(0.08 * (body[3] - body[1]))
+        r.box = [max(grown[0], min(r.box[0], body[0])), max(grown[1], min(r.box[1], body[1])),
+                 min(grown[2], max(r.box[2], body[2])), min(grown[3], max(r.box[3], body[3] + tail))]
+        r.kind, r.bubble_box, r.bubble_score = "bubble_text", list(body), round(fit[0].score, 3)
+        n += 1
+    return n
+
+
 def text_mask(items: list[dict] | None, shape: tuple[int, int]) -> np.ndarray | None:
     """글자·효과음 마스크를 합친 페이지 크기 마스크(0/255). 없으면 None."""
     if not items:

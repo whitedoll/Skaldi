@@ -7,6 +7,7 @@ import cv2
 import numpy as np
 from PIL import Image, ImageDraw, ImageFont
 
+from .columns import ASIDE
 from .config import Config
 from .llm import OllamaClient
 from .page import Page, Region
@@ -134,6 +135,9 @@ def apply_kinds(regions: list[Region], kinds: dict[int, str]) -> None:
             continue
         if kind == "sfx" and too_long_for_sfx(r.text_ja):
             continue
+        # 통째로 괄호로 묶은 글은 속마음이다. 라벨로 두면 새 자리를 못 받아 좁은 원문 상자에 작게 그려졌다(C100 Blue 13쪽)
+        if kind == "label" and ASIDE.match(r.text_ja.strip()):
+            kind = "narration"
         apply_category(r, kind)
 
 

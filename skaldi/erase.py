@@ -824,6 +824,9 @@ def flat_interior(mask: np.ndarray, lum: np.ndarray, boxes: np.ndarray, max_t: i
     return inner, bg
 
 
+DARKENED = 40           # 메운 자리가 말풍선 바탕보다 이만큼 어두워졌으면 다시 메운다
+
+
 class Eraser:
     def __init__(self, cfg: Config):
         self.cfg = cfg
@@ -961,7 +964,9 @@ class Eraser:
 
         if lama_mask.any() and e.lama:
             try:
-                img = self._inpaint(img, lama_mask)
+                filled = self._inpaint(img, lama_mask)
+                self._relight(img, filled, lama_mask, page)
+                img = filled
             except Exception as ex:  # noqa: BLE001
                 page.warnings.append(f"LaMa 인페인팅 실패, 흰색으로 대체: {ex}")
                 img[lama_mask > 0] = 255
@@ -1136,6 +1141,71 @@ class Eraser:
             m = np.maximum(m, a)
         m = m[..., None]
         dst[:] = (src.astype(np.float32) * m + dst.astype(np.float32) * (1 - m) + 0.5).astype(np.uint8)
+
+    def _relight(self, before: np.ndarray, after: np.ndarray, mask: np.ndarray, page: Page) -> None:
+        """비치는 말풍선이 메운 뒤 검게 변했으면 안쪽만 밝은 바탕으로 다시 메운다(after 를 고친다).
+
+        말풍선을 거의 채운 큰 손글씨를 지우면 남는 바탕이 얼마 없어, 메우는 모델이 말풍선 밖의 어두운 그림을 끌어왔다
+        (C100 Blue 13쪽). 글자의 흰 외곽선 사이로 보이던 바탕과 테두리는 원본을 살리고, 말풍선 밖을 바탕색으로 바꿔
+        보여 주며 나머지를 다시 메운 뒤, 테두리 안쪽만 옮긴다."""
+        h, w = mask.shape
+        letters = text_mask(page.layout, (h, w))
+        if letters is None:
+            return
+        boxes: list[list[int]] = []
+        clear = [_clip(r.bubble_box, w, h, 0) for r in page.regions
+                 if r.render and r.kind == "bubble_text" and r.erase == "lama" and r.bubble_box and not r.lettering]
+        for x1, y1, x2, y2 in clear:
+            hole, low = mask[y1:y2, x1:x2] > 0, before[y1:y2, x1:x2].min(2)
+            pale = (low > 185) & (low < 246)        # 글자의 외곽선은 순백이다
+            if hole.mean() < 0.3 or pale.mean() < 0.02:
+                continue
+            if np.median(after[y1:y2, x1:x2].min(2)[hole]) < np.median(low[pale]) - DARKENED:
+                boxes.append([x1, y1, x2, y2])
+        # 글자로 꽉 차 제 바탕이 안 남은 말풍선은 맞붙은 말풍선의 바탕을 따른다
+        boxes += [list(c) for c in clear if list(c) not in boxes and any(_touch(c, b) for b in boxes)]
+        # 겹친 말풍선은 함께 메운다. 따로 메우면 뒤의 것이 앞의 것을 덮는다
+        i = 0
+        while i < len(boxes):
+            j = next((j for j in range(i + 1, len(boxes)) if _touch(boxes[i], boxes[j])), None)
+            if j is None:
+                i += 1
+                continue
+            a, b = boxes[i], boxes.pop(j)
+            boxes[i] = [min(a[0], b[0]), min(a[1], b[1]), max(a[2], b[2]), max(a[3], b[3])]
+            i = 0
+        for b in boxes:
+            x1, y1, x2, y2 = _clip(b, w, h, 24)
+            crop, erased = before[y1:y2, x1:x2], mask[y1:y2, x1:x2] > 0
+            low = crop.min(2)
+            ink = crop.max(2) <= 90                 # 검은 테두리 선만. 덜 지워진 색 글자는 선으로 이어 그리지 않게 뺀다
+            clear_of = cv2.dilate(letters[y1:y2, x1:x2], np.ones((9, 9), np.uint8)) == 0
+            # 외곽선 가장자리의 섞인 색까지 살리면 글자 모양 얼룩이 비친다
+            off_halo = cv2.dilate((low >= 246).astype(np.uint8), np.ones((11, 11), np.uint8)) == 0
+            real = ((low > 185) & off_halo | ink) & clear_of
+            hole = erased & (cv2.morphologyEx(real.astype(np.uint8), cv2.MORPH_OPEN, np.ones((5, 5), np.uint8)) == 0)
+            pale = ~hole & (low > 185)
+            shown = crop.copy()
+            shown[~hole & ~pale & ~ink] = np.median(crop[pale], axis=0)
+            res = self._lama_run(shown, hole.astype(np.uint8) * 255)
+            # 남은 그림에서 번져 나가 이어 그린 테두리 선에서 만나게 해 안팎을 가른다
+            marks = np.zeros(hole.shape, np.int32)
+            # 말풍선 안에도 비친 그림이 있으므로 색이 아니라 테두리 선으로 나뉜 덩어리마다 본다
+            n, lab = cv2.connectedComponents((~hole & ~ink).astype(np.uint8), connectivity=4)
+            size = np.bincount(lab.ravel(), minlength=n)
+            share = np.bincount(lab.ravel(), weights=pale.ravel(), minlength=n) / np.maximum(size, 1)
+            edge = np.unique(np.concatenate([lab[0], lab[-1], lab[:, 0], lab[:, -1]]))
+            for k in range(1, n):
+                if share[k] >= 0.3 and size[k] >= 20:
+                    marks[lab == k] = 2
+                elif k in edge:
+                    marks[lab == k] = 1
+            cv2.watershed(np.ascontiguousarray(res), marks)
+            res[~hole] = crop[~hole]
+            inside = (((marks == 2) | ink & ~hole) & erased).astype(np.uint8)
+            inside[max(0, b[3] - y1):], inside[:, max(0, b[2] - x1):] = 0, 0
+            inside[:b[1] - y1], inside[:, :b[0] - x1] = 0, 0
+            self._blend(after[y1:y2, x1:x2], res, inside)
 
     def _inpaint(self, img: np.ndarray, mask: np.ndarray) -> np.ndarray:
         """mask(0/255) 자리를 LaMa 로 메운 이미지. 지우지 않은 픽셀은 원본 그대로 둔다.

@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import re
+from difflib import SequenceMatcher
 from typing import Any
 
 from .config import Config
@@ -228,6 +229,32 @@ def _ask_again(cfg: Config, client, model: str, system: str, regions: list[Regio
                 kinds[r.id] = got[r.id]
 
 
+def _ask_repeated(client, model: str, system: str, regions: list[Region], result: dict[int, tuple[str, str]]) -> None:
+    """원문은 다른데 번역이 거의 같은 이웃 글을 하나씩 따로 다시 묻고 result 를 고친다.
+
+    모델이 한 글의 번역을 옆 번호에도 넣는 일이 있다(C100 Blue 13쪽: '愛していた朝陽にウソをつき…' 자리에 앞 글의
+    '그 후로 나는...' 이 들어갔다. 같은 물음에 5번 중 5번). 짧은 신음은 원문이 달라도 번역이 같을 수 있어 뺀다."""
+    alike = lambda a, b: SequenceMatcher(None, a, b, autojunk=False).ratio()   # noqa: E731
+    again: dict[int, Region] = {}
+    for i, a in enumerate(regions):
+        for b in regions[i + 1:i + 3]:
+            ka, kb = result.get(a.id, ("", ""))[0], result.get(b.id, ("", ""))[0]
+            if min(len(ka), len(kb)) >= 6 and min(len(a.text_ja), len(b.text_ja)) >= 8 and (
+                    alike(ka, kb) >= 0.75 and alike(a.text_ja, b.text_ja) < 0.5):
+                again |= {a.id: a, b.id: b}
+    for r in again.values():
+        said = r.said
+        try:
+            ko, note = _call(client, model, system, "", [r], False)[0][r.id]
+        except Exception:  # noqa: BLE001  다시 묻기에 실패하면 첫 답을 쓴다
+            r.said = said
+            continue
+        if note != "unclear" and not looks_refused(r.text_ja, ko):
+            result[r.id] = (ko, result[r.id][1])
+        else:
+            r.said = said
+
+
 def translate_page(cfg: Config, client, page: Page, glossary: dict, ask_kinds: bool = False,
                    memory: StoryMemory | None = None) -> None:
     """ask_kinds: 말풍선 밖 글자의 종류(대사/나레이션/라벨/효과음)도 같은 호출에서 묻는다.
@@ -256,6 +283,7 @@ def translate_page(cfg: Config, client, page: Page, glossary: dict, ask_kinds: b
             continue
         used.append(model)
         _ask_again(cfg, client, model, system, pending, result, kinds, ask_kinds)
+        _ask_repeated(client, model, system, pending, result)
         still: list[Region] = []
         for r in pending:
             ko, note = result.get(r.id, ("", "ok"))

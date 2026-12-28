@@ -21,6 +21,7 @@ from .erase import Eraser
 from .export import export_result
 from .frontmatter import find as find_frontmatter
 from .glossary import glossary_paths, glossary_prompt, load_glossary
+from .handwriting import is_handwritten
 from .llm import TOKENS, make_client
 from .rows import find_rows, group_says, keep_printed
 from .ocr import COLUMNS_RECHECK, columns_better, columns_fit, cross_check, crop_region, dots_over_strokes, drop_added_close, make_ocr, ocr_agreement, only_dots_added, reads_as_text, reread_tight
@@ -373,6 +374,28 @@ class Pipeline:
         layout_items = self.layout_items(src, image, force=True)
         if layout_items is not None:
             page.models["layout"] = self.cfg.layout.repo
+        # 옆 글과 합쳐지기 전에 본다. 흐린 말풍선은 손글씨일 때만 말풍선으로 둔다(그림 위 글은 조판한 글이었다). 합친 뒤에
+        # 되돌리면 두 사람 말이 색으로 나뉘지 못하고 한 글이 됐다(C100 Blue 15쪽)
+        if layout_items is not None and fill_bubbles:
+            from .layout import FAINT_NOTE, faint_bubbles
+            before = {id(r): (r.kind, r.box, r.notes) for r in regions}
+            faint_bubbles(regions, layout_items, weak, np.asarray(image))
+            gray = None
+            for r in regions:
+                if FAINT_NOTE not in r.notes:
+                    continue
+                gray = np.asarray(image.convert("L")) if gray is None else gray
+                try:
+                    crop = crop_region(image, r.box, self.cfg.ocr.crop_padding)
+                    r.text_ja = self.ocr.read_pair(crop)[0] if hasattr(self.ocr, "read_pair") else self.ocr.read(crop)
+                    hand = is_handwritten(gray, r)
+                except Exception as e:  # noqa: BLE001
+                    page.warnings.append(f"흐린 말풍선 확인 실패: {e}")
+                    hand = False
+                r.text_ja, r.handwritten = "", None         # 판독은 아래에서 다시 한다
+                if not hand:
+                    r.kind, r.box, r.notes = before[id(r)]
+                    r.bubble_box, r.bubble_score = None, 0.0
         # 색이 다른 세로 열 묶음(나레이션 + 분홍 대사)이 한 상자로 잡혔으면 나눈다
         # 열마다 따로 잡힌 말풍선 밖 세로 글은 먼저 한 영역으로 합친다 (색이 다른 열은 바로 다음에 다시 나눈다)
         regions = split_by_color(image, merge_free_columns(regions))

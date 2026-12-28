@@ -249,12 +249,16 @@ def ink_glyph_mask(rgb: np.ndarray, inner: tuple[int, int, int, int] | None = No
 _QUOTE = re.compile(r"^.{0,8}?[「『“\"]")     # '美咲「…' 처럼 앞 몇 글자 안에 여는 따옴표
 
 
+ASIDE = re.compile(r"^[（(].+[）)]$", re.S)       # 통째로 괄호로 묶은 속마음
+
+
 def merge_unquoted(page) -> None:
     """색으로 나눈 조각 중 따옴표 대사가 하나도 없으면 한 영역으로 다시 합친다.
 
     색이 다른 열이 늘 다른 사람의 말은 아니다. test02 313쪽은 한 문장 안에서 이름·구절만 분홍으로
     강조했는데('美咲が一番嫌悪するはずの男…' 분홍 / 'なのに美咲は…' 검정), 색으로 나누니 한 문장이 세
     조각으로 따로 번역·배치됐다. 따로 두어야 하는 건 316쪽처럼 '美咲「あっ…♥」' 식의 대사 줄이다.
+    통째로 괄호로 묶은 속마음도 따로 둔다(C100 Blue 13쪽 '(コーフンするぅぅ♥♥)' 에 옆 말풍선 글이 이어 붙었다).
     판독이 확정된 뒤에 본다(헛읽으면 따옴표가 없어진다).
     조각 하나라도 원본 유지(needs_review)면 합치지 않는다. 헛읽은 문장이 멀쩡한 번역에 섞이면 안 된다."""
     groups: dict[int, list] = {}
@@ -275,7 +279,8 @@ def merge_unquoted(page) -> None:
                 parts = good
         if len(parts) < 2:
             continue
-        if any(r.needs_review for r in parts) or any(_QUOTE.match(r.text_ja.strip()) for r in parts):
+        if any(r.needs_review for r in parts) or any(
+                _QUOTE.match(r.text_ja.strip()) or ASIDE.match(r.text_ja.strip()) for r in parts):
             continue
         parts.sort(key=lambda r: -r.box[0])            # 세로쓰기: 오른쪽 조각부터 읽는다
         head = max(parts, key=lambda r: (r.box[2] - r.box[0]) * (r.box[3] - r.box[1]))

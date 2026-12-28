@@ -239,6 +239,9 @@ def _sources(r: Region, img: np.ndarray) -> list[Piece] | None:
     return [piece(t, cols[a:b]) for t, a, b in zip(parts, cuts, cuts[1:])]
 
 
+_CRY = re.compile(r"^(\S{3,}?)((\w)\3+[^\w\s]*)$")       # 끝소리를 길게 끈 한 단어
+
+
 # ---- 자리 찾기 ----------------------------------------------------------------
 
 def _shapes(p: Piece, font: str, fallback: str | None, grow: float, page_w: int, page_h: int) -> None:
@@ -266,10 +269,21 @@ def _shapes(p: Piece, font: str, fallback: str | None, grow: float, page_w: int,
                 elif len(p.text) > 12:
                     bad += 0.3
                 p.shapes.append((size, lines, w, h, bad + 2.5 * (1 - m)))
+        # 띄어쓰기 없이 길게 끈 외침은 끄는 소리 앞에서만 끊는다('(흥분돼 / 애애♥♥)'). 한 줄로만 두면 멀리 밀려났다
+        if cry := _CRY.match(p.text):
+            lines = [cry[1], cry[2]]
+            w = int(max(text_width(t, font, size, fallback) for t in lines) + 0.3 * size)
+            h = int(size * LINE) * 2 + int(0.2 * size)
+            if w <= 0.45 * page_w and h <= 0.6 * page_h:
+                p.shapes.append((size, lines, w, h, 0.3 + 2.5 * (1 - m)))
 
 
 def _integral(m: np.ndarray) -> np.ndarray:
     return cv2.integral(m.astype(np.float32), sdepth=cv2.CV_64F)
+
+
+def _size(b) -> int:
+    return max(1, (b[2] - b[0]) * (b[3] - b[1]))
 
 
 def _covered(a, b) -> float:
@@ -307,11 +321,18 @@ class _Maps:
                 b = r.bubble_box or r.target_box or r.box
                 self._fill(hard, b if r.render else r.box, 1)
         self.panels: list[tuple[np.ndarray, float]] = []
+        ours_boxes = [p.region.box for p in ours]
         for it in page.layout or []:
             if it["cls"] == "onomatopoeia":
                 # 크게 쓴 대사는 효과음으로도 잡힌다. 지우고 다시 쓰는 글이므로 그 자리는 비어 있다(막으면 옆 칸으로 밀려났다)
-                if not any(_covered(it["box"], p.region.box) > 0.6 for p in ours):
+                # 글 상자가 짧게 잡혀 효과음 쪽이 더 크기도 하다(C100 Blue 13쪽). 훨씬 큰 효과음 위의 작은 글은 그대로 막는다
+                if not any(_covered(it["box"], b) > 0.6 or _covered(b, it["box"]) > 0.6 and _size(it["box"]) < 2.5 * _size(b)
+                           for b in ours_boxes):
                     self._fill(hard, it["box"], 1)
+            elif it["cls"] == "bubble" and any(_covered(b, it["box"]) > 0.6 for b in ours_boxes):
+                # 글자 둘레의 흰 외곽선이나 검은 번짐을 말풍선으로 본 것이다. 제 글이 들어갈 자리이므로 막지 않는다
+                # (C100 Blue 13쪽: 글 셋이 제자리에서 밀려났다)
+                continue
             elif it["cls"] in ("bubble", "panel"):
                 m = cv2.resize(rasterize(it, (self.H, self.W)), (self.w, self.h), interpolation=cv2.INTER_AREA) > 127
                 if it["cls"] == "bubble":
