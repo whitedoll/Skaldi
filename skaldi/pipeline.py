@@ -365,7 +365,8 @@ class Pipeline:
                       else (self.detector.detect(image), []))
         regions = [
             Region(id=i, kind="bubble_text" if d.label == "text_bubble" else "free_text",
-                   box=d.box, bubble_box=bubble, score=round(d.score, 3))
+                   box=d.box, bubble_box=bubble, score=round(d.score, 3),
+                   bubble_score=round(max((b.score for b in dets if b.label == "bubble" and b.box == bubble), default=0.0), 3))
             for i, (d, bubble) in enumerate(attach_bubbles(dets))
         ]
         # 분할은 탐지 직후에 한다(놓친 글 보충과 효과음 판정이 쓴다). 결과는 layout/ 에 남겨 그릴 때 다시 쓴다

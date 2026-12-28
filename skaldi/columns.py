@@ -217,6 +217,7 @@ def split_by_color(image: Image.Image, regions: list) -> list:
             box = [max(r.box[0], x0 + min(c.x1 for c in grp) - pad), max(r.box[1], y0 + min(c.y1 for c in grp) - pad),
                    min(r.box[2], x0 + max(c.x2 for c in grp) + pad), min(r.box[3], y0 + max(c.y2 for c in grp) + pad)]
             out.append(Region(id=r.id, kind=r.kind, box=box, bubble_box=r.bubble_box, score=r.score,
+                              bubble_score=r.bubble_score,
                               split_from=r.id))
     return out
 

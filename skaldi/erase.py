@@ -16,6 +16,7 @@ from PIL import Image
 
 from .columns import dominant_colors, find_columns, glyph_size, ink_glyph_mask, is_vertical_block
 from .config import Config
+from .handwriting import is_handwritten
 from .layout import bubble_for, bubble_masks, limit_to_text, text_mask
 from .order import _SOLID_MARKS, pixel_style_check
 from .page import Page, Region
@@ -866,8 +867,13 @@ class Eraser:
 
         # 기울기는 지우기 전 원본에서 잰다 (지우는 도중에는 이웃 글자가 이미 사라져 있을 수 있다)
         orig_gray = cv2.cvtColor(img, cv2.COLOR_RGB2GRAY)
+        if self.cfg.render.hand_dialogue:
+            for r in page.regions:                # 획 굵기로 손글씨 후보를 고르고 인쇄 글꼴과 견줘 확정한다
+                if r.render and not r.lettering and r.kind == "bubble_text" and (r.style == "hand" or r.erase == "lama"):
+                    is_handwritten(orig_gray, r)
         pixel_style_check(orig_gray, page)        # 획이 고른 글자는 모델 판정과 달라도 인쇄체로
         col_colors: dict[int, tuple] = {}          # id(r) → 열로 잰 (채움 색, 둘레 색)
+        see_through: dict[int, tuple] = {}         # 비치는 말풍선 글의 (채움 색, 둘레 색). 지우는 방법은 바꾸지 않는다
         tmask = text_mask(page.layout, (h, w)) if self.cfg.layout.erase else None
         seg_bubbles = bubble_masks(page.layout, (h, w)) if tmask is not None else []
         for r in page.regions:
@@ -877,6 +883,12 @@ class Eraser:
                 r.writing, r.glyph_px, colors = _free_vertical(img, r, self.cfg)
                 if colors:
                     col_colors[id(r)] = colors
+            if r.render and r.kind == "bubble_text" and r.erase == "lama":
+                # 비치는 말풍선: 획 측정은 흰 외곽선을 글자로 보므로 열로 잰 색을 쓴다
+                x1, y1, x2, y2 = _clip(r.box, w, h, 0)
+                cols, _ = find_columns(img[y1:y2, x1:x2])
+                if cols:
+                    see_through[id(r)] = dominant_colors(cols)
             if r.writing in ("vcols", "hcols"):
                 continue                            # 원문 열 자리에 똑바로 쓴다 (세로 열은 기울기를 재지 않는다)
             # 기울기는 글줄에서 나온다. 기호를 뺀 글자가 3자 미만이면('ん♡') 글줄이라 할 수 없다
@@ -914,10 +926,13 @@ class Eraser:
                 # 둘레가 글자와 밝기가 크게 다를 때만 외곽선으로 본다(같으면 그냥 배경)
                 lum = lambda c: 0.299 * c[0] + 0.587 * c[1] + 0.114 * c[2]  # noqa: E731
                 r.outline_rgb = halo if halo and abs(lum(halo) - lum(fill)) > 80 else None
+            if id(r) in see_through and self.cfg.render.match_color:
+                r.text_rgb, r.outline_rgb = see_through[id(r)]
             # free_halo=lama: 그림 위 글자의 흰 외곽선 띠까지 지운다. 띠를 남기면 원문 모양의 흰 얼룩이 남는다
             # (가로로 다시 쓰는 긴 세로 글뿐 아니라, 원래 가로쓰기로 옮기던 짧은 세로 글도 마찬가지다)
             halo_m = None
-            if e.free_halo == "lama" and e.lama and r.writing != "vcols" and r.kind == "free_text":
+            if e.free_halo == "lama" and e.lama and r.writing != "vcols" and (
+                    r.kind == "free_text" or r.erase == "lama"):
                 halo = col_colors[id(r)][1] if id(r) in col_colors else _halo_color(img, r)
                 halo_m = _halo_mask(img, r, halo, e.lama_dilate, check_bg=r.writing != "hcols")
             if halo_m is not None:
@@ -986,6 +1001,9 @@ class Eraser:
                         tilted[id(r)] = rb
             except Exception as ex:  # noqa: BLE001
                 page.warnings.append(f"말풍선 넓히기 실패 (id={r.id}): {ex}")
+        for r in page.regions:
+            if r.render and r.kind == "bubble_text" and r.erase == "lama" and not r.lettering:
+                r.body_box = list(r.box)            # 비치는 말풍선은 안쪽을 잴 수 없다. 원문 글자가 차지한 자리는 테두리에 닿지 않는다
         assign_target_boxes(page, self.cfg)
         try:
             assign_polygons(page, self.cfg, gray)

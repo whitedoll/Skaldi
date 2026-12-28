@@ -50,6 +50,15 @@ def has_glyph(path: str, ch: str) -> bool:
         return False
 
 
+# 크기 보정(render.font_scale)을 받는 글꼴 → 배율. 대체 폰트로 그리는 글자는 이 배율만큼 되돌려 제 크기로 둔다
+FONT_SCALE: dict[str, float] = {}
+
+
+def run_size(path: str, font_path: str, size: int) -> int:
+    """split_runs 조각을 그릴 크기. 손글씨체는 작아 보여 1.42배로 그리는데, 대신 그리는 ♥ 까지 커져 말풍선을 넘었다."""
+    return size if path == font_path else max(1, round(size / FONT_SCALE.get(font_path, 1.0)))
+
+
 def split_runs(text: str, font_path: str, fallback: str | None) -> list[tuple[str, str]]:
     """폰트에 없는 글자는 대체 폰트로 그리도록 (조각, 폰트경로) 목록으로 나눈다."""
     if not fallback or fallback == font_path:
@@ -72,7 +81,7 @@ def unsupported(text: str, font_path: str, fallback: str | None) -> str:
 
 
 def text_width(text: str, font_path: str, size: int, fallback: str | None = None) -> float:
-    return sum(_measure_draw.textlength(t, font=font(p, size))
+    return sum(_measure_draw.textlength(t, font=font(p, run_size(p, font_path, size)))
                for t, p in split_runs(text, font_path, fallback))
 
 

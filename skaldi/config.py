@@ -141,6 +141,7 @@ class RenderCfg(BaseModel):
     # 그릴 때 위 두 판정(계열·굵기)을 글꼴에 반영할지. 끄면 한 페이지가 모두 기본 고딕 한 가지가 된다.
     # 판정 자체는 손글씨 효과음 가려내기에도 쓰이므로 이 스위치는 그리기에만 영향을 준다
     match_font: bool = False
+    hand_dialogue: bool = True          # match_font 를 꺼도 말풍선 안 손글씨 대사는 손글씨 글꼴로 그린다(handwriting.py)
     match_color: bool = True            # 원문 획·외곽선 색을 따라감
     fonts: dict[str, str] = Field(default_factory=dict)        # {gothic, gothic_bold, mincho, mincho_bold, hand, hand_bold}
     font_scale: dict[str, float] = Field(default_factory=dict) # 폰트별 크기 보정 (손글씨체는 작게 보여서 키움)

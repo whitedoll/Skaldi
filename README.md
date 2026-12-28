@@ -304,6 +304,7 @@ uv run python -m skaldi "book.zip" --config config_book.yaml
 | `llm.order_by` | panel | 읽기 순서와 말풍선 밖 글자 분류. `panel` 은 칸 배치로 순서를 정하고 종류는 번역할 때 함께 묻는다. `vision` 은 비전 모델이 페이지를 보고 정한다(장당 약 3.5초 느림) |
 | `render.match_font` | false | 그릴 때 원문 글꼴 계열(고딕/명조/손글씨)·굵기를 따라간다. 끄면 한 페이지가 모두 기본 고딕. 끈 채 번역한 작품을 켜고 다시 그리면 계열이 부정확하니 켜고 다시 번역한다 |
 | `render.match_style` | true | 원문 글꼴 계열 판정. 손글씨 효과음 가려내기에도 쓰여 보통 켜 둔다 |
+| `render.hand_dialogue` | true | `match_font` 를 꺼도 말풍선 안 손글씨 대사는 손글씨 글꼴로 그린다. 원문을 일본어 인쇄 글꼴(윈도에 깔린 것)과 견줘 손글씨인지 가린다 |
 | `render.match_weight` | true | `match_font` 가 켜졌을 때 굵기도 따라간다 |
 | `render.bubble_stroke_ratio` | 0.15 | 말풍선 안 글자의 흰 외곽선 두께. 0이면 없음 |
 | `erase.widen_bubbles` | false | 좁은 말풍선을 넓혀 글자를 키운다(원본 말풍선 모양이 바뀐다) |

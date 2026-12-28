@@ -20,6 +20,7 @@ import cv2
 import numpy as np
 from PIL import Image
 
+from .handwriting import unlike_print
 from .columns import Column, dominant_colors, find_columns, glyph_size
 from .layout import bubble_for, bubble_masks, rasterize
 from .page import Page, Region
@@ -32,6 +33,7 @@ FACE = 3.0              # 얼굴 하나를 다 덮을 때의 벌점. 원문이 �
 COLUMN = 0.7            # 원문에서 왼쪽 옆 열이던 글이 앞 글보다 위에서 시작할 때 뒤집힘 벌점의 이 배만 준다
 UNEVEN = 4.0            # 한 상자의 말들끼리 크기가 다를 때의 벌점(원문 글자 크기 배수의 차이마다)
 SHRINK = (1.0, 0.92, 0.84, 0.76, 0.68)      # 목표 크기의 이 배까지 줄여 본다
+SURE_BUBBLE = 0.87      # 탐지기의 말풍선 점수가 이 이상이면 바탕이 희지 않아도 말풍선으로 둔다(반투명·색 있는 말풍선)
 FLAT = 0.6              # 글자에서 떨어진 자리의 이만큼이 밝은 무채색이면 진짜 말풍선으로 본다
 
 
@@ -45,7 +47,11 @@ def free_false_bubbles(page: Page, img: np.ndarray) -> int:
     """말풍선 글로 분류됐지만 그림 위에 흰 외곽선을 두르고 쓴 글을 '말풍선 밖 글'로 바로잡는다. 바꾼 수를 돌려준다.
 
     말풍선으로 알고 지우면 외곽선 띠를 말풍선 바탕으로 보고 희게 칠해, 원문 모양의 흰 얼룩이 남았다. 분할 모델이
-    그 자리에서 말풍선을 못 찾았고, 글자 둘레는 흰데 거기서 조금만 떨어지면 희지 않을 때만 바꾼다."""
+    그 자리에서 말풍선을 못 찾았고, 글자 둘레는 흰데 거기서 조금만 떨어지면 희지 않을 때만 바꾼다.
+
+    바탕이 비치는 말풍선도 똑같이 보인다(C100 Blue 5쪽: 말풍선은 비고 글이 밖으로 나감). 테두리 선으로는 그림의 선과
+    갈리지 않았다. 13개 작품 96곳에서 그림 위 글은 모두 조판한 글이었으므로, 손글씨이거나 탐지기가 말풍선이라고 확신한
+    글은 말풍선에 두고 지우기만 LaMa 로 한다."""
     if not page.layout:
         return 0
     seg, n = bubble_masks(page.layout, img.shape[:2]), 0
@@ -75,6 +81,10 @@ def free_false_bubbles(page: Page, img: np.ndarray) -> int:
         far[max(0, y1) - Y1:max(0, y1) - Y1 + a.shape[0], max(0, x1) - X1:max(0, x1) - X1 + a.shape[1]] = ~near
         px = big[far]
         if len(px) < 50 or ((px.min(1) > 225) & (px.max(1) - px.min(1) < 20)).mean() >= FLAT:
+            continue
+        if r.bubble_box and (r.bubble_score >= SURE_BUBBLE or unlike_print(cv2.cvtColor(img, cv2.COLOR_RGB2GRAY), r)):
+            r.erase = "lama"
+            r.notes = (r.notes + " 비치는 말풍선").strip()
             continue
         r.kind, r.bubble_box, r.erase = "free_text", None, "lama"
         r.notes = (r.notes + " 말풍선 아님(그림 위 글)").strip()

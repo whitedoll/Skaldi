@@ -213,6 +213,7 @@ render:
   match_font: false             # 그릴 때 위 판정(계열·굵기)대로 글꼴을 바꾼다. 끄면 모두 기본 고딕 한 가지로 통일.
                                 # 판정은 손글씨 효과음 가려내기에도 쓰여 그대로 돈다
                                 # (GUI '원문 글꼴 따라가기', CLI --match-font / --no-match-font)
+  hand_dialogue: true           # match_font 를 꺼도 말풍선 안 손글씨 대사는 손글씨 글꼴로 그린다. 인쇄 글꼴과 모양을 견줘 가린다
   match_color: true             # 원문 획 색·외곽선 색을 따라감 (컬러 페이지)
   bold_stroke_ratio: 0.19       # 획 폭(거리변환 능선 중앙값×2)/글자 크기 가 이 값 이상이면 굵은 글씨로 봄
   fake_bold_ratio: 0.025        # 굵은 자형이 없는 폰트(손글씨)의 획을 같은 색으로 덧대는 두께

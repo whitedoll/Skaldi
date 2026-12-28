@@ -17,8 +17,8 @@ from ..normalize import normalize_ko
 from ..page import Page, Region
 from ..placement import LINE, _bare, _spoken, place
 from ..rows import lay_out, widest
-from ..textfit import (HALF_CELL_PUNCT, column_steps, fit_polygon, fit_text, fit_vertical, font, has_glyph,
-                       source_font_size, split_runs, split_variation, text_width, unsupported)
+from ..textfit import (FONT_SCALE, HALF_CELL_PUNCT, column_steps, fit_polygon, fit_text, fit_vertical, font, has_glyph,
+                       run_size, source_font_size, split_runs, split_variation, text_width, unsupported)
 
 # 세로쓰기에서 가로 모양 그대로 쓰면 어색한 문장부호: 세로 전용 자형(CJK 호환 형태)으로 바꾼다
 VERTICAL_FORMS = {
@@ -59,6 +59,8 @@ class PillowRenderer:
         # 계열 판정(match_style)은 꺼도 굵기는 픽셀에서 잰 값이라 믿을 만하므로 항상 반영한다.
         follow = rc.match_font and rc.match_style
         key = r.style if (follow and r.style in ("gothic", "mincho", "hand")) else "gothic"
+        if rc.hand_dialogue and r.handwritten and r.kind == "bubble_text":
+            key = "hand"
         if r.weight == "bold" and rc.match_font and rc.match_weight:
             key_b = key + "_bold"
             path = rc.fonts.get(key_b) or rc.fonts.get(key)
@@ -71,7 +73,10 @@ class PillowRenderer:
         base, var = split_variation(path)
         ap = self.cfg.abs(Path(base))
         full = str(ap) + (f"#{var}" if var else "")
-        return (full if ap.exists() else self.font_path), float(scale)
+        if not ap.exists():
+            return self.font_path, float(scale)
+        FONT_SCALE[full] = float(scale)
+        return full, float(scale)
 
     def colors(self, r: Region) -> tuple[tuple, tuple]:
         """(글자색, 외곽선색). 외곽선을 실제로 그릴지·얼마나 두껍게 그릴지는 호출부가 정한다.
@@ -393,13 +398,14 @@ class PillowRenderer:
         ds = ImageDraw.Draw(stroke_m) if stroke_m is not None else None
         df = ImageDraw.Draw(fill_m)
         for chunk, path in split_runs(text, font_path, self.fallback_path):
-            f = font(path, size)
+            rs = run_size(path, font_path, size)
+            f, cy = font(path, rs), y + (size - rs) / 2         # 작게 그리는 대체 글자는 줄 가운데에
             if ds is not None and outline_w:
-                ds.text((x, y), chunk, font=f, fill=255, stroke_width=outline_w + bold_w, stroke_fill=255)
+                ds.text((x, cy), chunk, font=f, fill=255, stroke_width=outline_w + bold_w, stroke_fill=255)
             if bold_w:
-                df.text((x, y), chunk, font=f, fill=255, stroke_width=bold_w, stroke_fill=255)
+                df.text((x, cy), chunk, font=f, fill=255, stroke_width=bold_w, stroke_fill=255)
             else:
-                df.text((x, y), chunk, font=f, fill=255)
+                df.text((x, cy), chunk, font=f, fill=255)
             x += df.textlength(chunk, font=f)
         return x
 
