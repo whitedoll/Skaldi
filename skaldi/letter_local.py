@@ -443,7 +443,7 @@ def mark(cfg: Config, page: Page, original: Image.Image) -> int:
     """그릴 수 있는 효과음·신음을 손글씨로 그리도록 표시하고 그 수를 돌려준다. letter_sounds 가 꺼져 있으면
     동작·사물 소리는 원본을 둔다(글자만 보고 옮기면 장면과 안 맞는다). 말풍선 안의 것은 letter_bubble_sounds 를 따른다.
     예전에 표시한 것도 다시 정한다."""
-    from .erase import measure_text_style
+    from .erase import measure_text_style, tinted_on_white
     from .review import _extra_colors
 
     arr, n = np.asarray(original.convert("RGB")), 0
@@ -461,6 +461,9 @@ def mark(cfg: Config, page: Page, original: Image.Image) -> int:
             measure_text_style(arr, look, cfg.render.bold_stroke_ratio)
         except Exception:  # noqa: BLE001  색을 못 재면 검은 글자로 그린다
             pass
+        # 흰색이라고 쟀으면 두꺼운 흰 외곽선을 글자로 본 것인지 열로 다시 잰다
+        if look.text_rgb and min(look.text_rgb) > 200 and (tint := tinted_on_white(arr, r.box)):
+            look.text_rgb, look.outline_rgb = tint
         r.color_fix, r.outline_fix = _extra_colors(arr, r.box, look.text_rgb, look.outline_rgb)
         r.render, r.erase, r.lettering = True, "none", "svg"
     return n

@@ -1821,6 +1821,22 @@ def _halo_says_dark_on_white(img: np.ndarray, box: list[int]) -> bool | None:
     return None
 
 
+def tinted_on_white(img: np.ndarray, box: list[int]) -> tuple[list[int], list[int]] | None:
+    """세로 글자 열로 잰 색이 '유채색 글자에 흰 둘레' 이면 (글자 색, 둘레 색), 아니면 None.
+
+    흰 외곽선이 두꺼운 보라·분홍 손글씨는 획 측정(measure_text_style)이 외곽선을 글자로 봐 흰색이라 한다
+    (C100 Blue 8·9쪽: 일곱 곳 중 다섯. 열 측정은 모두 맞았다)."""
+    x1, y1, x2, y2 = (max(0, int(v)) for v in box)
+    cols, _ = find_columns(img[y1:y2, x1:x2])
+    if not cols:
+        return None
+    fill, halo = dominant_colors(cols)
+    lum = lambda c: 0.299 * c[0] + 0.587 * c[1] + 0.114 * c[2]  # noqa: E731
+    if halo is None or lum(halo) < 215 or lum(fill) > 170 or max(fill) - min(fill) <= 40:
+        return None
+    return fill, _snap_color(np.array(halo))
+
+
 def _columns_color(img: np.ndarray, r: Region) -> None:
     """열 측정이 검은 글자·흰 테두리라고 분명히 말하면 획 측정 결과를 그것으로 바로잡는다."""
     try:
