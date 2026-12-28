@@ -76,9 +76,33 @@ def _system(cfg: Config, glossary: dict) -> str:
 _SAID_END = re.compile(r"[。．.…‥!！?？♥♡〜～ーっッwWｗ]\s*$")
 _QUOTE_GOES_ON = re.compile(r"\s*(?:と|って|て|の|を|が|に|で|へ|も|や|な|だ|らし|みたい|じゃ|は(?!い))")    # 「はい」と言った
 
+_THOUGHT = re.compile(r"[(（]([^()（）「」『』]*)(?:[)）]|$)")
+_KANA = re.compile("[ぁ-んァ-ヶ]")
+THOUGHT_MIN = 8         # 괄호 안 글자가 이보다 적으면 나이·읽는 법·(笑) 같은 덧붙임으로 본다
+
+
+def _thought_cuts(text: str) -> list[int]:
+    """괄호로 묶은 속마음의 앞뒤 자리: (くっ…情けない…)清廉な生徒会長は… → 속마음, 설명글.
+    말이 끝난 자리에서 열리고 안의 글이 긴 괄호만 본다. 朝倉(あさくら)·山田(24) 는 나누지 않는다."""
+    cuts = []
+    for m in _THOUGHT.finditer(text):
+        head, inner = text[:m.start()].rstrip(), m[1]
+        rest = text[m.end():]
+        # 가나가 없는 조각(저자 표기, 웹 주소)은 따로 보내면 번역이 안 됐다고 보고 상자 전체를 버린다
+        if not _KANA.search(inner) or (re.search(r"[^\W_ー]", rest) and not _KANA.search(rest)):
+            continue
+        if len(re.findall(r"[^\W_ー]", inner)) < THOUGHT_MIN:
+            continue
+        if head and head[-1] not in "」』)）" and not _SAID_END.search(head):
+            continue
+        cuts.append(m.start())
+        if _SAID_END.search(inner) or not _QUOTE_GOES_ON.match(rest):
+            cuts.append(m.end())
+    return cuts
+
 
 def split_quotes(text: str) -> list[str]:
-    """한 상자에 든 여러 사람의 말을 따옴표에서 나눈다: 『何で?!』「ブハハ」 → 『何で?!』, 「ブハハ」.
+    """한 상자에 든 여러 사람의 말을 따옴표와 속마음 괄호에서 나눈다: 『何で?!』「ブハハ」 → 『何で?!』, 「ブハハ」.
 
     한 번호로 보내면 모델이 말마다 번호를 하나씩 써서, 뒤쪽 번역이 모두 옆 번호로 밀리고 끝의 대사는 사라졌다.
     문장 속 인용(彼は「はい」と言った)과 따옴표 안의 따옴표는 나누지 않는다. 판독이 『…」 처럼 짝을 틀리기도 해서
@@ -95,6 +119,9 @@ def split_quotes(text: str) -> list[str]:
             depth = max(0, depth - 1)
             if depth == 0 and not _QUOTE_GOES_ON.match(text[i + 1:]):
                 cuts.append(i + 1)
+    # 따옴표 안에 든 괄호는 그 말의 일부다
+    inside = lambda i: sum(text[:i].count(c) for c in "「『") > sum(text[:i].count(c) for c in "」』")  # noqa: E731
+    cuts = sorted({*cuts, *(i for i in _thought_cuts(text) if not inside(i))})
     parts: list[str] = []
     for a, b in zip([0, *cuts], [*cuts, len(text)]):
         part = text[a:b].strip()
