@@ -66,7 +66,7 @@ uv run python scripts/download_models.py --anytext   # AnyText 가중치까지 (
 uv run python scripts/setup_check.py           # 점검
 ```
 
-번역이 안 된 대사는 같은 모델에 하나씩 다시 묻는다. 그래도 안 된 것을 다른 모델에 물으려면 `config.yaml` 의 `llm.translate_fallbacks` 에 모델 이름을 적는다(기본은 비어 있다. 다른 모델을 부르면 GPU 에 올리고 내리느라 한 번에 약 16초가 든다).
+번역이 안 된 대사는 같은 모델에 하나씩 다시 묻는다. 그래도 안 된 것만 `config.yaml` 의 `llm.translate_fallbacks`(기본 gemma4:12b)에 묻는다. 없어도 돌아간다. 다른 모델을 부르면 GPU 에 올리고 내리느라 한 번에 약 16초가 든다.
 </details>
 
 ## 써 보기
