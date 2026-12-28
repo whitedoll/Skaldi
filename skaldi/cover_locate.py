@@ -5,7 +5,9 @@
 그 상자 안에서 분할 모델 다각형과 픽셀(국소 대비 획)로 잡는다. 비전 모델 상자는 지우기 마스크로 쓰기엔 거칠다.
 
 17장 비교(bench_cover_locate.py): qwen3-vl:30b-a3b-instruct 가 17/17 에 상자도 가장 꼭 맞았다.
-gemma4 26B 는 다 찾지만 4장에서 상자가 한 줄쯤 밀렸고, qwen3-vl:8b 는 반복 폭주로 2장을 놓쳤다.
+gemma4 26B 2비트는 다 찾지만 4장에서 상자가 한 줄쯤 밀렸고, qwen3-vl:8b 는 반복 폭주로 2장을 놓쳤다.
+2026-12-28 기본을 번역과 같은 gemma4 26B 4비트로 바꿨다. 모델 교체(약 23초)가 없고 표지당 3.8초지만, qwen3-vl:30b 가
+지우던 획의 77% 만 덮고(가장 나쁜 표지 44%) 지운 자리의 19% 는 qwen 이 지우지 않던 곳이다. 1536px 로 키워도 같았다.
 좌표는 모델이 배운 형식으로 묻는다 — 둘 다 0~1000 정규화. 원래 픽셀로 물으면 엉뚱한 좌표가 나온다.
   Qwen3-VL  bbox_2d [x1, y1, x2, y2]      Gemma 4  box_2d [ymin, xmin, ymax, xmax]
 Ollama 의 qwen3-vl:8b / :30b 기본 태그는 생각 전용판이라 think=False 를 무시하고 토큰을 생각에 다 써 답이 빈다
@@ -40,6 +42,15 @@ Coordinates are normalized to a 1000x1000 grid."""
 # 지우지 않을 것: 등급 배지·출판사 표시. 모델이 하지 말라 해도 가끔 넣는다
 _BADGE = re.compile(r"R-?18|ADULT|成年|成人|18禁|COMICS?|コミック|MEGASTORE|SHINGEKI", re.I)
 _ITEM = re.compile(r'\{[^{}]*?"(?:bbox_2d|box_2d)"\s*:\s*\[[^\]]*\][^{}]*?\}')
+
+
+def _schema(kind: str) -> dict:
+    """답 형식. 개수를 묶어 같은 상자를 끝없이 되풀이하는 폭주를 끊는다(gemma4 가 17장 중 1장에서 20초를 썼다)."""
+    key = "bbox_2d" if kind == "qwen" else "box_2d"
+    item = {"type": "object", "required": [key, "label", "text"], "properties": {
+        key: {"type": "array", "items": {"type": "integer"}, "minItems": 4, "maxItems": 4},
+        "label": {"type": "string", "enum": ["title", "subtitle", "copy", "author"]}, "text": {"type": "string"}}}
+    return {"type": "array", "items": item, "maxItems": 16}
 
 
 def _kind(model: str) -> str:
@@ -97,8 +108,10 @@ def locate(cfg: Config, image: Image.Image, log=print) -> tuple[list[dict], dict
     t = time.time()
     try:
         client = ollama.Client(host=cfg.llm.ollama_host, timeout=cc.timeout)
-        # keep_alive=0: 표지 한 장만 쓰고 바로 내린다 — 뒤이은 LaMa·번역 모델과 VRAM 을 다투지 않게
-        r = client.chat(model=model, think=False, keep_alive=0,
+        # 번역에 쓰는 모델이면 그대로 올려 둔다(내리면 번역 때 다시 올리느라 약 11초). 다른 모델이면 바로 내려
+        # 뒤이은 LaMa·번역 모델과 VRAM 을 다투지 않게 한다
+        keep = None if model in (cfg.llm.vision_model, cfg.llm.translate_model) else 0
+        r = client.chat(model=model, think=False, keep_alive=keep, format=_schema(kind),
                         messages=[{"role": "user", "content": _TASK + (_QWEN if kind == "qwen" else _GEMMA),
                                    "images": [base64.b64encode(buf.getvalue()).decode()]}],
                         options={"temperature": 0, "num_ctx": 8192, "num_predict": 1500})

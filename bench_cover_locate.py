@@ -30,6 +30,7 @@ MODELS = {
     "qwen3vl8b": ("qwen3-vl:8b-instruct", "qwen"),
     "qwen3vl30b": ("qwen3-vl:30b-a3b-instruct", "qwen"),
     "gemma26b": ("hf.co/unsloth/gemma-4-26B-A4B-it-GGUF:UD-Q2_K_XL", "gemma"),
+    "gemma26b_q4": ("hf.co/unsloth/gemma-4-26B-A4B-it-qat-GGUF:UD-Q4_K_XL", "gemma"),     # 지금 번역에 쓰는 모델
 }
 
 # 분할 모델이 놓친 10장 + 일부만 잡은 2장 + 잘 잡은 5장(대조군). 작업 폴더 이름의 일부로 찾는다

@@ -27,7 +27,8 @@ REFUSAL_PATTERNS = [
 ]
 _REFUSAL_RE = re.compile("|".join(REFUSAL_PATTERNS), re.IGNORECASE)
 _HANGUL_RE = re.compile(r"[가-힣]")
-_JA_RE = re.compile(r"[぀-ヿ一-鿿]")
+# 번역할 말이 있는 글자. ー 와 ・ 는 뺀다: "・051", "ーーー" 는 옮길 말이 없어 어떤 모델의 답도 통과하지 못했다
+_JA_RE = re.compile(r"[ぁ-ゖァ-ヺ一-鿿]")
 
 
 CLI_BACKENDS = {"claude": "Claude", "codex": "Codex", "agy": "Antigravity"}     # 구독으로 쓰는 CLI(로컬 LLM 합계에서 뺀다)

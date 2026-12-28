@@ -290,7 +290,7 @@ class CoverCfg(BaseModel):
                                         # 따로 잡힐 때 빠졌다(shuumatsu 표지). 그림 속 작은 글자·작가명은 이보다 작다
     locate: str = "vlm"                 # 지울 자리 찾기: vlm(로컬 비전 모델이 글자 자리를 찾고 그 안의 획을 지움) | seg(분할 모델만)
                                         # 분할 모델은 장식 로고 제목을 35장 중 10장 통째로 놓쳤다. vlm 이 실패하면 seg 로 물러난다
-    locate_model: str = "qwen3-vl:30b-a3b-instruct"   # 17장 비교에서 17/17, 상자가 가장 꼭 맞았다(표지당 8~22초)
+    locate_model: str = "hf.co/unsloth/gemma-4-26B-A4B-it-qat-GGUF:UD-Q4_K_XL"   # 번역과 같은 모델(교체 없음). qwen3-vl:30b-a3b-instruct 가 더 정확하다(cover_locate.py)
     locate_long_side: int = 1024        # 비전 모델에 보내는 이미지 긴 변
     lama_size: int = 1024               # (big_lama 일 때만) 지울 때 페이지 긴 변. 제목처럼 큰 자리는 줄여 메워야 얼룩이 덜 남는다
     lama_feather: int = 3

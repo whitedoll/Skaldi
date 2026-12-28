@@ -255,6 +255,35 @@ def _ask_repeated(client, model: str, system: str, regions: list[Region], result
             r.said = said
 
 
+def _ask_failed(client, model: str, system: str, regions: list[Region], result: dict[int, tuple[str, str]],
+                kinds: dict[int, str], ask_kinds: bool) -> None:
+    """번역이 안 된 글(빈 답, 거부, 번역 칸에 'sfx' 만 적은 답)을 같은 모델에 하나씩 다시 묻고 result·kinds 를 고친다.
+
+    예전에는 바로 다른 모델로 넘겼는데, 대사 하나 때문에 모델을 내렸다 다시 올리느라 16~23초가 들었다. 하나씩
+    물으면 0.7초다. 쪽 전체 호출이 실패했을 때(반복 폭주)도 여기서 하나씩 묻는다. 잇따라 실패하면 그만둔다."""
+    errors = 0
+    for r in regions:
+        if not looks_refused(r.text_ja, result.get(r.id, ("", ""))[0]):
+            continue
+        said = r.said
+        try:
+            answer, got = _call(client, model, system, "", [r], ask_kinds)
+            ko, note = answer[r.id]
+            errors = 0
+        except Exception:  # noqa: BLE001
+            r.said = said
+            errors += 1
+            if errors >= 3:                     # Ollama 가 꺼졌거나 모델이 없다
+                return
+            continue
+        if looks_refused(r.text_ja, ko):
+            r.said = said
+            continue
+        result[r.id] = (ko, note)
+        for i, kind in got.items():
+            kinds.setdefault(i, kind)
+
+
 def translate_page(cfg: Config, client, page: Page, glossary: dict, ask_kinds: bool = False,
                    memory: StoryMemory | None = None) -> None:
     """ask_kinds: 말풍선 밖 글자의 종류(대사/나레이션/라벨/효과음)도 같은 호출에서 묻는다.
@@ -280,6 +309,9 @@ def translate_page(cfg: Config, client, page: Page, glossary: dict, ask_kinds: b
             kinds.update(got)
         except Exception as e:  # noqa: BLE001
             page.warnings.append(f"번역 호출 실패 ({model}): {e}")
+            result = {}
+        _ask_failed(client, model, system, pending, result, kinds, ask_kinds)
+        if not result:
             continue
         used.append(model)
         _ask_again(cfg, client, model, system, pending, result, kinds, ask_kinds)

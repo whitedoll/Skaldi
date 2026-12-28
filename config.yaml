@@ -35,10 +35,9 @@ llm:
   # 비전과 번역을 같은 모델로 두어야 쪽마다 모델 교체가 없다(실측 37.6초/쪽, 섞으면 50초/쪽).
   vision_model: hf.co/unsloth/gemma-4-26B-A4B-it-qat-GGUF:UD-Q4_K_XL   # 읽기 순서 판정, 말풍선 밖 글자 분류, LLM OCR 옵션
   translate_model: hf.co/unsloth/gemma-4-26B-A4B-it-qat-GGUF:UD-Q4_K_XL   # 번역
-  translate_fallbacks:          # 거부·순화 감지 시 순서대로 재시도
-    - gemma4:12b
-    - qwen3.5:9b
-    - exaone3.5:7.8b
+  # 번역이 안 된 대사는 translate_model 에 하나씩 다시 묻는다(대사당 약 0.7초). 그래도 안 된 것을 다른 모델에 물으려면
+  # 여기 적는다(예: [gemma4:12b]). 다른 모델을 부를 때마다 모델을 내리고 올리느라 약 16초가 든다
+  translate_fallbacks: []
   temperature: 0.1
   order_by: panel               # 읽기 순서·분류: panel(칸 배치로 순서를 정하고 종류는 번역 때 함께 묻는다. 장당 약 3.5초 빠름)
                                 # | vision(비전 모델이 페이지 그림을 보고 정한다)
@@ -101,7 +100,8 @@ cover:                          # 표지(첫 장) 제목 로고를 AI(cover.mode
   min_area: 0.005               # 분할 모델 글자 중 상자가 페이지의 이 비율 이상인 것(제목·부제·띠 문구)만 지우고 다시 그린다
   locate: vlm                   # 지울 자리 찾기: vlm(로컬 비전 모델이 제목·부제·문구 자리를 찾고 그 안의 획만 지운다) | seg(분할 모델만)
                                 # 분할 모델은 장식 로고 제목을 3분의 1쯤 통째로 놓친다. vlm 이 실패하면 seg 로 물러난다
-  locate_model: qwen3-vl:30b-a3b-instruct   # ollama pull qwen3-vl:30b-a3b-instruct (19GB). 기본 태그 :30b 는 생각 전용판이라 안 된다
+  locate_model: hf.co/unsloth/gemma-4-26B-A4B-it-qat-GGUF:UD-Q4_K_XL   # 번역과 같은 모델이라 GPU 에 올리고 내리지 않는다(표지당 약 4초).
+                                # qwen3-vl:30b-a3b-instruct(19GB)가 더 정확하지만 올리고 내리는 데 약 23초가 더 든다. 제목이 덜 지워지면 바꾼다
 
 review:                         # AI 대사검수: 장마다 번역·깔끔함 검수, 끝에 한 권 대사 다듬기. GUI 'AI 대사검수' 체크, CLI --review
   enabled: false
