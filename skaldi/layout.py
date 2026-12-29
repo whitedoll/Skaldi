@@ -264,8 +264,9 @@ WEAK_BODY = 0.06
 ENCLOSED_TOL = 40           # 바탕과 이만큼까지 밝기가 다른 픽셀을 말풍선 안쪽으로 본다
 
 
-def enclosing_bubble(lum: np.ndarray, box: list[int], ink: np.ndarray) -> list[int] | None:
-    """글자 상자를 닫힌 테두리가 둘러싸면 그 안쪽의 상자, 아니면 None. ink 는 페이지 크기 글자 마스크.
+def _enclosed(lum: np.ndarray, box: list[int], ink: np.ndarray) -> tuple[int, int, np.ndarray, float, list[int]] | None:
+    """글자 상자를 닫힌 테두리가 둘러싸면 (창의 왼쪽, 위, 창 크기 안쪽 마스크, 바탕 밝기, 안쪽 상자), 아니면 None.
+    ink 는 페이지 크기 글자 마스크.
 
     글자 둘레의 바탕색에서 번져 나가, 상자를 절반쯤 넓힌 창의 가장자리에 닿으면 열린 그림 위로 본다. 분할 모델이 말풍선을
     못 본 약한 후보 75곳: 받은 것은 모두 말풍선이었고, 그림 위 효과음 45곳은 하나도 받지 않았다. 대신 말풍선의
@@ -297,11 +298,128 @@ def enclosing_bubble(lum: np.ndarray, box: list[int], ink: np.ndarray) -> list[i
     body = cv2.dilate((lab == i).astype(np.uint8), np.ones((5, 5), np.uint8)) > 0
     if (k & body).sum() < 0.95 * k.sum():                   # 이웃 글자까지 걸친 창이면 가를 수 없다
         return None
-    return [ox + x, oy + y, ox + x + w, oy + y + h]
+    return ox, oy, body, bg, [ox + x, oy + y, ox + x + w, oy + y + h]
 
 
-def missed_bubbles(items: list[dict] | None, weak: list, boxes: list[list[int]], lum: np.ndarray
-                   ) -> list[tuple[list[int], list[int]]]:
+def enclosing_bubble(lum: np.ndarray, box: list[int], ink: np.ndarray) -> list[int] | None:
+    """글자 상자를 둘러싼 닫힌 테두리의 안쪽 상자. 열려 있으면 None."""
+    got = _enclosed(lum, box, ink)
+    return got[4] if got else None
+
+
+def sealed_bubble(lum: np.ndarray, box: list[int], gaps: tuple[int, ...] = (1, 3, 5, 7)) -> np.ndarray | None:
+    """보탠 말풍선 상자(글자가 아니라 말풍선에 맞는 상자) 안의 흰 바탕을 페이지 크기 bool 로. 말풍선답지 않으면 None.
+
+    테두리를 넘는 획 둘레의 흰 외곽선 때문에 바탕이 밖으로 새므로 틈을 7px 까지 메워 본다. moji 가 찾은 말풍선 16곳 중
+    12곳이 닫혔다."""
+    x1, y1, x2, y2 = box
+    h, w = lum.shape
+    pad = max(x2 - x1, y2 - y1) + 8
+    ox, oy = max(0, x1 - pad), max(0, y1 - pad)
+    page = lum[oy:min(h, y2 + pad), ox:min(w, x2 + pad)]
+    area = (x2 - x1) * (y2 - y1)
+    for k in gaps:
+        ker = np.ones((k, k), np.uint8)
+        n, lab, st, _ = cv2.connectedComponentsWithStats(cv2.erode((page >= 140).astype(np.uint8), ker), connectivity=4)
+        if n < 2:
+            return None
+        i = 1 + int(np.argmax(np.bincount(lab[y1 - oy:y2 - oy, x1 - ox:x2 - ox].ravel(), minlength=n)[1:]))
+        x, y, bw, bh = (int(v) for v in st[i, :4])
+        if x == 0 or y == 0 or x + bw == page.shape[1] or y + bh == page.shape[0]:
+            continue
+        cnts, _ = cv2.findContours((lab == i).astype(np.uint8), cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_NONE)
+        body = cv2.dilate(cv2.drawContours(np.zeros(page.shape, np.uint8), cnts, -1, 1, -1), ker)
+        hull = cv2.contourArea(cv2.convexHull(np.vstack(cnts)))
+        if (0.45 * area <= body.sum() <= ROOMY * area and body.sum() >= SOLID * hull
+                and even_ground(page, body > 0, (page < 110) & (body > 0))):
+            out = np.zeros(lum.shape, bool)
+            out[oy:oy + page.shape[0], ox:ox + page.shape[1]] = body > 0
+            return out
+    return None
+
+
+def stroke_grow(page: np.ndarray) -> int:
+    """획을 넓혀 지우는 폭(px). 획 가장자리의 흐린 픽셀까지 덮는다."""
+    return max(2, round(0.0015 * max(page.shape[:2])))
+
+
+# 닫힌 자리를 말풍선으로 볼 기준: 볼록한 윤곽 대비 넓이, 바탕색이 고른 비율, 글 상자 대비 넓이 상한(이보다 크면 흰 칸이다)
+SOLID, EVEN, ROOMY = 0.84, 0.85, 2.4
+
+
+def even_ground(lum: np.ndarray, inside: np.ndarray, text: np.ndarray) -> bool:
+    """말풍선 안쪽(bool)에서 테두리와 글자 둘레를 뺀 바탕의 밝기가 고른가. 빗금·음영이 있으면 아니다."""
+    clear = (cv2.erode(inside.astype(np.uint8), np.ones((7, 7), np.uint8)) > 0) & (
+        cv2.dilate((text > 0).astype(np.uint8), np.ones((9, 9), np.uint8)) == 0)
+    px = lum[clear]
+    return len(px) >= 50 and float((np.abs(px - np.median(px)) <= 12).mean()) >= EVEN
+
+
+def closed_strokes(lum: np.ndarray, box: list[int], ink: np.ndarray, grow: int) -> tuple[np.ndarray, np.ndarray] | None:
+    """말풍선 밖 글로 분류됐지만 바탕이 고른 말풍선 안에 든 글자의 (지울 획, 말풍선 안쪽). 둘 다 페이지 크기 bool, 아니면 None.
+
+    손글씨 말풍선(あッ, はぁ♡)이 말풍선 밖 글로 분류되면 글자 둘레를 넓게 지워 테두리까지 뭉개졌다. 안쪽에서는 바탕과 밝기가
+    다른 것이 모두 획이므로 그것만 지우고, 테두리 밖으로 튀어나온 획은 모델이 본 글자와 그 흰 외곽선만 지운다.
+    그림 위 글의 두꺼운 흰 외곽선도 닫힌 테두리로 보이지만 글자를 따라 울퉁불퉁하다. 549쪽의 닫힌 자리 90곳에서 볼록한
+    윤곽 대비 넓이가 말풍선은 0.85 이상, 외곽선은 셋만 빼고 0.82 이하였고, 그 셋은 바탕이 고르지 않았다. 빗금·음영이 있는
+    말풍선도 바탕이 고르지 않아 여기서 빠진다(무늬까지 획으로 보고 지운다)."""
+    got = _enclosed(lum, box, ink)
+    if got is None:
+        return None
+    ox, oy, body, bg, _ = got
+    win = np.s_[oy:oy + body.shape[0], ox:ox + body.shape[1]]
+    square = lambda k: np.ones((k, k), np.uint8)   # noqa: E731
+    x1, y1, x2, y2 = box
+    cnts, _ = cv2.findContours(body.astype(np.uint8), cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_NONE)
+    full = cv2.drawContours(np.zeros(body.shape, np.uint8), cnts, -1, 1, -1)
+    if full.sum() < SOLID * cv2.contourArea(cv2.convexHull(np.vstack(cnts))):
+        return None
+    text, page = ink[win] > 0, lum[win].astype(np.float32)
+    if full.sum() > ROOMY * (x2 - x1) * (y2 - y1) or not even_ground(page, full > 0, text):
+        return None
+    # body 는 글자를 이으려고 2px 넓힌 것이라 테두리 선에 걸친다. 도로 깎고, 테두리를 넘어 튀어나온 획도 떼어 낸다
+    # (획보다 조금 굵은 붓으로 훑어 못 들어가는 자리). 그대로 두면 획 모양 흰 혹이 남는다
+    full = cv2.erode(full, square(5))
+    thick = 2 * int(cv2.distanceTransform((text & (full > 0)).astype(np.uint8), cv2.DIST_L2, 5).max()) + 5
+    brush = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (min(thick, 1 + min(x2 - x1, y2 - y1) // 2),) * 2)
+    core = cv2.morphologyEx(full, cv2.MORPH_OPEN, brush) > 0
+    reached = cv2.dilate((text & ~core).astype(np.uint8), square(2 * grow + 1)) > 0
+    full = core | ((full > 0) & ~reached)
+    reach = grow + (y2 - y1 + x2 - x1) // 12
+    near = np.zeros(body.shape, bool)
+    near[max(0, y1 - oy - reach):y2 - oy + reach, max(0, x1 - ox - reach):x2 - ox + reach] = True
+    wide = lambda m, k: cv2.dilate(m.astype(np.uint8), square(2 * k + 1)) > 0   # noqa: E731
+    # 모델이 놓친 획도 지우되, 글 상자 밖으로 뻗은 것은 그림 선이다(흰 칸 전체가 닫힌 자리로 잡히기도 한다)
+    mark = full & (np.abs(page - bg) > ENCLOSED_TOL)
+    n, lab, st, _ = cv2.connectedComponentsWithStats(mark.astype(np.uint8), connectivity=8)
+    own = np.bincount(lab[near], minlength=n) >= 0.9 * st[:, cv2.CC_STAT_AREA]
+    own[0] = False
+    stroke = wide((text & full & near) | own[lab], grow) & full
+    over = text & near & ~full
+    if over.any():
+        stroke |= (wide(over, grow) | (wide(over, 3 * grow) & ((page > 190) | (page < 90)))) & ~full
+    out = np.zeros((2, *lum.shape), bool)
+    out[0][win], out[1][win] = stroke, full
+    return out[0], out[1]
+
+
+def paint_flat(a: np.ndarray, out: np.ndarray, mask: np.ndarray, inside: np.ndarray) -> None:
+    """바탕이 고른 말풍선은 지울 자리를 그 색으로 칠하고 mask 에서 뺀다. 인페인팅은 테두리 색이 번져 회색 얼룩을 남긴다."""
+    # 테두리 곁의 흐린 픽셀과 다른 글자는 바탕을 재는 데서 뺀다
+    clear = (cv2.erode(inside.astype(np.uint8), np.ones((7, 7), np.uint8)) > 0) & (cv2.dilate(mask, np.ones((5, 5), np.uint8)) == 0)
+    px = a[clear].astype(np.int16)
+    if len(px) < 50:
+        return
+    bg = np.median(px, axis=0)
+    if (np.abs(px - bg).max(axis=1) <= 12).mean() < 0.9:
+        return
+    spot = inside & (mask > 0)
+    out[spot] = bg.astype(np.uint8)
+    mask[spot] = 0
+
+
+def missed_bubbles(items: list[dict] | None, weak: list, boxes: list[list[int]], lum: np.ndarray,
+                   moji: list[list[int]] = ()) -> list[tuple[list[int], list[int] | None]]:
     """탐지기가 놓친 말풍선 글의 (글자 상자, 말풍선 상자)들. weak 는 탐지기의 약한 후보(Detector.detect_weak).
 
     굵은 손글씨가 한두 자 든 작은 말풍선(フッ♡, イクッ♡, セックス)은 탐지 점수가 0.05~0.29 로 낮다. 기준만 내리면 얼굴·귀·
@@ -312,16 +430,19 @@ def missed_bubbles(items: list[dict] | None, weak: list, boxes: list[list[int]],
     바탕이 비치는 손글씨 말풍선은 분할 모델이 말풍선으로 못 보고 테두리도 그림과 이어진다(C100 Blue 8쪽: 네 곳을 모두 놓침).
     이런 곳은 탐지기가 약하게나마 글자와 말풍선을 함께 봤고, 분할 모델이 효과음만이 아니라 글자로도 봤을 때 받는다.
     88개 작품 901쪽에서 60여 곳이 늘었고 열에 여덟은 말풍선이었다. 효과음으로만 본 곳까지 받으면 그림 위 효과음과
-    수정 막대가 섞인다."""
+    수정 막대가 섞인다.
+
+    moji 는 다른 글자 탐지 모델이 말풍선 글로 본 상자들(moji.py). 분할 모델도 탐지기도 못 본 손글씨 말풍선을 찾으므로
+    지울 수 있는 곳이면 받고, 그림을 잘못 본 것은 판독에서 거른다(pipeline). 말풍선을 모르면 상자는 None 이다."""
     from .detect import contain_ratio, iou
 
     glyphs = [it for it in items or [] if it["cls"] in ("text", "onomatopoeia")]
-    if not glyphs:
+    if not glyphs and not moji:
         return []
-    bubbles = [it["box"] for it in items if it["cls"] == "bubble"]
+    bubbles = [it["box"] for it in items or [] if it["cls"] == "bubble"]
     ink = text_mask(items, lum.shape)
     taken = [list(b) for b in boxes]
-    out: list[tuple[list[int], list[int]]] = []
+    out: list[tuple[list[int], list[int] | None]] = []
 
     def free(b: list[int]) -> bool:
         return not any(contain_ratio(b, t) > 0.5 or contain_ratio(t, b) > 0.5 for t in taken)
@@ -329,7 +450,7 @@ def missed_bubbles(items: list[dict] | None, weak: list, boxes: list[list[int]],
     def around(b: list[int], outer: list[list[int]]) -> list[int] | None:
         return max((o for o in outer if contain_ratio(b, o) > 0.6), key=lambda o: iou(b, o), default=None)
 
-    def take(b: list[int], bubble: list[int]) -> None:
+    def take(b: list[int], bubble: list[int] | None) -> None:
         out.append((b, bubble))
         taken.append(b)
 
@@ -363,6 +484,10 @@ def missed_bubbles(items: list[dict] | None, weak: list, boxes: list[list[int]],
         if inner:
             a = np.array(inner)
             take([int(v) for v in (*a[:, :2].min(0), *a[:, 2:].max(0))], b)
+    for b in moji:
+        # 분할 모델이 글자를 못 봤고 획이 테두리를 넘으면 깨끗이 지울 수 없다. 원문을 그대로 두는 편이 낫다
+        if free(b) and (any(contain_ratio(g["box"], b) > 0.6 for g in glyphs) or sealed_bubble(lum, b, (1,)) is not None):
+            take(b, around(b, bubbles) or around(b, weak_bubbles))
     return out
 
 

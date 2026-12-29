@@ -369,7 +369,8 @@ def design(cfg: Config, src: Path, original: Image.Image, rs: list[Region], log=
                 line = d["outline"] or ans["outline"]
                 if not line and (d["fill"] or "#000000") < "#404040" and _white_outline(arr, d["box"]):
                     line = "#ffffff"
-                if line and (d["fill"] or "#000000") < "#404040" and LT.closed_inside(arr, by_id[d["id"]], layout) is not None:
+                if line and (d["fill"] or "#000000") < "#404040" and (
+                        LT.closed_inside(arr, by_id[d["id"]], layout) is not None or LT.closed_strokes(arr, by_id[d["id"]], layout)):
                     line = ""                   # 흰 말풍선 안에서는 보이지 않고 말풍선 테두리만 덮는다
                 heart = source_heart(arr, d["box"], fonts[LT.HEART_FONT]) if any(u in LT.HEARTS for u, _ in c) else None
                 parts.append(region_svg(d, c, fonts, ans, line, source_look(arr, by_id[d["id"]], layout), heart))

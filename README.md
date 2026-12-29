@@ -32,7 +32,7 @@ powershell -ExecutionPolicy Bypass -File scripts\setup.ps1
 1. `uv`(파이썬 환경 관리자)가 없으면 설치
 2. `uv sync` 로 파이썬 패키지 설치 (GUI 포함)
 3. `config.yaml` 에 적힌 Ollama 모델 내려받기 (약 12GB, 이미 있으면 건너뜀)
-4. 탐지·OCR·분할·LaMa 모델과 글꼴 내려받기 (약 1.9GB)
+4. 탐지·OCR·분할·LaMa 모델과 글꼴 내려받기 (약 2.0GB)
 5. GPU와 Ollama가 제대로 보이는지 점검
 
 > **상업적으로 쓰려면 먼저 확인할 것.** 기본으로 켜져 있는 분할 모델(koharu)은 학술·비상업 조건의 자료(Manga109)로, 글자 판독 모델(Hayai·CharSpot)은 비상업 조건의 자료가 섞인 데이터로 학습됐다. 상업 용도라면 `config.yaml` 의 `layout.enabled` 를 `false` 로, `ocr.backend` 를 `llm` 으로 바꾼다(글자 판독이 느려지고 부정확해진다). 모델별 조건은 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)에 있다.
@@ -320,6 +320,7 @@ uv run python -m skaldi "book.zip" --config config_book.yaml
 | `layout.enabled` | true | 말풍선·글자·효과음 분할 모델 사용(장당 +2.4초) |
 | `layout.fill_missed` | auto | 탐지기가 통째로 놓친 대사(말풍선 밖 세로 글 등)를 분할 모델로 찾아 보탠다. 손글씨 효과음도 대사로 잡혀 번역될 수 있어 `auto` 는 가로쓰기를 켰을 때만 켠다. `true`/`false` 로 고정할 수 있다 |
 | `layout.fill_bubbles` | true | 탐지기가 놓친 작은 손글씨 말풍선을 보탠다. 분할 모델이 글자로 봤고 말풍선 안이라는 근거(분할 모델의 말풍선, 닫힌 테두리, 또는 탐지기가 약하게 본 말풍선)가 있고 두 판독이 맞을 때만 받는다. 보탠 영역은 처음에 `notes` 가 '말풍선 글 보충' 이다 |
+| `layout.moji` | true | 그래도 놓친 손글씨 말풍선을 다른 글자 탐지 모델(moji)로 한 번 더 찾는다. 깨끗이 지울 수 있는 말풍선만 보탠다. `layout.fill_bubbles` 가 켜져 있을 때만 돈다. CPU 로 장당 약 0.5초, 모델(122MB)은 처음 쓸 때 내려받는다 |
 | `perf.batch_pages` | 4 | 이만큼씩 묶어 탐지·OCR → 번역 → 그리기 순서로 돈다. 1이면 한 장씩(느림) |
 | `frontmatter.skip` | true | 표지·속표지는 번역하지 않고 원본을 둔다 |
 | `frontmatter.judge` | local | 만화가 시작하는 장을 누가 가리나: `local`(로컬 비전 모델) / `review`(검수 모델) / `rule`(규칙) |

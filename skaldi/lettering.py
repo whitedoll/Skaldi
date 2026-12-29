@@ -123,6 +123,17 @@ def bubble_inside(lum: np.ndarray, r: Region, bubble: np.ndarray | None) -> np.n
     return out
 
 
+def _inside(lum: np.ndarray, r: Region, bubble: np.ndarray | None) -> tuple[np.ndarray | None, bool]:
+    """(bubble_inside, 틈을 메워 찾았나). 분할 모델이 말풍선을 못 본 보탠 말풍선이면 틈을 메워 한 번 더 본다."""
+    from . import layout as L
+
+    inside = bubble_inside(lum, r, bubble)
+    if inside is None and bubble is None and L.BUBBLE_NOTE in r.notes:
+        inside = L.sealed_bubble(lum, r.box)
+        return inside, inside is not None
+    return inside, False
+
+
 def erase_mask(image: np.ndarray, rs: list[Region], layout: list[dict] | None) -> np.ndarray:
     """지울 자리(0/255). 영역과 겹치는 분할 모델 글자·효과음 다각형, 없으면 영역 안의 잉크 조각.
     테두리가 닫힌 말풍선에서는 그 안쪽만 지워 말풍선을 남긴다."""
@@ -141,6 +152,9 @@ def erase_mask(image: np.ndarray, rs: list[Region], layout: list[dict] | None) -
 
     total = np.zeros((h, w), np.uint8)
     for r in rs:
+        if closed := closed_strokes(image, r, layout):
+            total |= closed[0].astype(np.uint8) * 255
+            continue
         m = np.zeros((h, w), np.uint8)
         x1, y1, x2, y2 = r.box
         got = whole = False
@@ -170,13 +184,21 @@ def erase_mask(image: np.ndarray, rs: list[Region], layout: list[dict] | None) -
         if not m.any():
             continue
         m = grow(m)
-        inside = bubble_inside(lum, r, bubble) if r.kind == "bubble_text" else None
+        inside, leaky = _inside(lum, r, bubble) if r.kind == "bubble_text" else (None, False)
+        seen = m if leaky and got else np.zeros_like(m)     # 틈으로 새는 말풍선은 획이 테두리를 넘는다. 모델이 본 획은 다 지운다
         if inside is not None:
             m = np.where(inside, m, 0).astype(np.uint8)
             # 글자 마스크가 놓친 획을 채운다(ほ 의 굵은 왼쪽 획이 남았다). 가는 것은 말풍선 바탕의 빗금일 수 있어 두고 간다
             near = np.zeros_like(inside)
             near[max(0, y1 - 4):y2 + 4, max(0, x1 - 4):x2 + 4] = True
-            ink = ((lum < 140) & inside & near).astype(np.uint8)
+            ink = (lum < 140) & inside & near
+            if L.BUBBLE_NOTE in r.notes and L.even_ground(lum, inside, m):
+                # 보탠 말풍선은 모델이 획을 못 본 곳이 많다. 바탕이 고르면 붉은 글씨 같은 옅은 획까지 지운다. 모든 말풍선에
+                # 쓰면 성긴 빗금 무늬가 지워졌다
+                whole = True
+                core = cv2.erode(inside.astype(np.uint8), np.ones((5, 5), np.uint8)) > 0
+                ink |= (np.abs(lum - np.median(lum[core & (m == 0)])) > L.ENCLOSED_TOL) & core & near
+            ink = ink.astype(np.uint8)
             thick = cv2.distanceTransform(cv2.copyMakeBorder(ink, 1, 1, 1, 1, cv2.BORDER_CONSTANT), cv2.DIST_L2, 3)[1:-1, 1:-1]
             least = 0.5 * float(thick[m > 0].max(initial=0))
             n, lab, _, _ = cv2.connectedComponentsWithStats(ink, connectivity=8)
@@ -184,9 +206,19 @@ def erase_mask(image: np.ndarray, rs: list[Region], layout: list[dict] | None) -
                 part = lab == c
                 if (m[part] > 0).mean() < 0.9 and (whole or thick[part].max() >= least):
                     m |= cv2.dilate(part.astype(np.uint8), np.ones((5, 5), np.uint8)) * 255
-            m = np.where(inside, m, 0).astype(np.uint8)
+            m = np.where(inside, m, 0).astype(np.uint8) | seen
         total |= m
     return total
+
+
+def closed_strokes(image: np.ndarray, r: Region, layout: list[dict] | None) -> tuple[np.ndarray, np.ndarray] | None:
+    """말풍선 밖 글로 분류됐지만 닫힌 테두리 안에 든 글의 (획, 테두리 안쪽)."""
+    from . import layout as L
+
+    if r.kind == "bubble_text" or (ink := L.text_mask(layout, image.shape[:2])) is None:
+        return None
+    lum = image.astype(np.float32) @ np.array([0.299, 0.587, 0.114], np.float32)
+    return L.closed_strokes(lum, r.box, ink, L.stroke_grow(lum))
 
 
 def closed_inside(image: np.ndarray, r: Region, layout: list[dict] | None) -> np.ndarray | None:
@@ -196,35 +228,25 @@ def closed_inside(image: np.ndarray, r: Region, layout: list[dict] | None) -> np
     if r.kind != "bubble_text":
         return None
     lum = image.astype(np.float32) @ np.array([0.299, 0.587, 0.114], np.float32)
-    return bubble_inside(lum, r, L.bubble_for(r.box, L.bubble_masks(layout, lum.shape)))
-
-
-def _paint_flat(a: np.ndarray, out: np.ndarray, mask: np.ndarray, inside: np.ndarray) -> None:
-    """바탕이 고른 말풍선은 지울 자리를 그 색으로 칠하고 mask 에서 뺀다. 인페인팅은 테두리 색이 번져 회색 얼룩을 남긴다."""
-    # 테두리 곁의 흐린 픽셀과 다른 글자는 바탕을 재는 데서 뺀다
-    clear = (cv2.erode(inside.astype(np.uint8), np.ones((7, 7), np.uint8)) > 0) & (cv2.dilate(mask, np.ones((5, 5), np.uint8)) == 0)
-    px = a[clear].astype(np.int16)
-    if len(px) < 50:
-        return
-    bg = np.median(px, axis=0)
-    if (np.abs(px - bg).max(axis=1) <= 12).mean() < 0.9:
-        return
-    spot = inside & (mask > 0)
-    out[spot] = bg.astype(np.uint8)
-    mask[spot] = 0
+    return _inside(lum, r, L.bubble_for(r.box, L.bubble_masks(layout, lum.shape)))[0]
 
 
 def erase(cfg: Config, eraser, original: Image.Image, rendered: Image.Image, page: Page,
           rs: list[Region]) -> Image.Image:
     """rendered(Pillow 로 다른 글을 그린 결과)에서 rs 자리의 원문을 지운다. 마스크는 원본에서 잡는다."""
+    from . import layout as L
+
     a = np.asarray(original.convert("RGB"))
     mask = erase_mask(a, rs, page.layout)
     if not mask.any():
         return rendered
     out = np.asarray(rendered.convert("RGB")).copy()
     for r in rs:
-        if (inside := closed_inside(a, r, page.layout)) is not None:
-            _paint_flat(a, out, mask, inside)
+        inside = closed_inside(a, r, page.layout)
+        if inside is None and (closed := closed_strokes(a, r, page.layout)):
+            inside = closed[1]
+        if inside is not None:
+            L.paint_flat(a, out, mask, inside)
     if not mask.any():
         return Image.fromarray(out)
     e = cfg.erase

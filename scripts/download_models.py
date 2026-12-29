@@ -56,6 +56,12 @@ def main() -> None:
     hf_hub_download(cfg.layout.repo, "model.safetensors",
                     local_dir=str(models / "koharu-layout"))
 
+    if cfg.layout.moji:
+        print("[놓친 말풍선 찾기(moji)]")
+        from skaldi.moji import moji_model_path
+
+        moji_model_path(cfg)                            # 약 122MB
+
     print("[LaMa]")
     if cfg.erase.lama_model == "big_lama":
         from simple_lama_inpainting import SimpleLama

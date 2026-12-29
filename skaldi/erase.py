@@ -17,7 +17,7 @@ from PIL import Image
 from .columns import dominant_colors, find_columns, glyph_size, ink_glyph_mask, is_vertical_block
 from .config import Config
 from .handwriting import is_handwritten
-from .layout import bubble_for, bubble_masks, limit_to_text, text_mask
+from .layout import BUBBLE_NOTE, bubble_for, bubble_masks, closed_strokes, limit_to_text, paint_flat, stroke_grow, text_mask
 from .order import _SOLID_MARKS, pixel_style_check
 from .page import Page, Region
 from .rows import fill_flat
@@ -863,7 +863,8 @@ class Eraser:
         h, w = img.shape[:2]
         lama_mask = np.zeros((h, w), np.uint8)
         e = self.cfg.erase
-        src = img.copy() if e.bubble_wipe else None   # 말풍선 테두리를 원본에서 되살릴 때 쓴다
+        src = img.copy()                     # 말풍선 테두리를 원본에서 되살리고, 닫힌 테두리 안의 획을 고를 때 쓴다
+        src_lum = _lum(src)
 
         if self.cfg.render.free_place:
             free_false_bubbles(page, img)
@@ -931,6 +932,21 @@ class Eraser:
                 r.outline_rgb = halo if halo and abs(lum(halo) - lum(fill)) > 80 else None
             if id(r) in see_through and self.cfg.render.match_color:
                 r.text_rgb, r.outline_rgb = see_through[id(r)]
+            # 닫힌 테두리 안에 든 글은 획만 지운다. 둘레의 흰색은 외곽선이 아니라 말풍선 바탕이다
+            # 보탠 말풍선(BUBBLE_NOTE)은 분할 모델이 말풍선도 글자도 못 본 곳이 많아 상자째 지워져 말풍선이 사라졌다
+            closed = None
+            if tmask is not None and r.kind == "free_text" and r.erase == "lama":
+                closed = closed_strokes(src_lum, r.box, tmask, stroke_grow(src_lum))
+            elif tmask is not None and BUBBLE_NOTE in r.notes and bubble_for(r.box, seg_bubbles) is None:
+                from .lettering import closed_inside, erase_mask
+                inside = closed_inside(src, r, page.layout)
+                closed = (erase_mask(src, [r], page.layout) > 0,
+                          np.zeros((h, w), bool) if inside is None else inside)
+            if closed:
+                spot = closed[0].astype(np.uint8) * 255
+                paint_flat(src, img, spot, closed[1])       # 칠한 자리는 spot 에서 빠진다
+                lama_mask = np.maximum(lama_mask, spot)
+                continue
             # free_halo=lama: 그림 위 글자의 흰 외곽선 띠까지 지운다. 띠를 남기면 원문 모양의 흰 얼룩이 남는다
             # (가로로 다시 쓰는 긴 세로 글뿐 아니라, 원래 가로쓰기로 옮기던 짧은 세로 글도 마찬가지다)
             halo_m = None

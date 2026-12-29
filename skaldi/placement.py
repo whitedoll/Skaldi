@@ -22,7 +22,7 @@ from PIL import Image
 
 from .handwriting import unlike_print
 from .columns import Column, dominant_colors, find_columns, glyph_size
-from .layout import bubble_for, bubble_masks, rasterize
+from .layout import BUBBLE_NOTE, bubble_for, bubble_masks, rasterize
 from .page import Page, Region
 from .textfit import balance_lines, text_width, wrap
 
@@ -60,6 +60,8 @@ def free_false_bubbles(page: Page, img: np.ndarray) -> int:
             continue
         if bubble_for(r.box, seg, 0.3) is not None:
             continue
+        if r.bubble_box is None and BUBBLE_NOTE in r.notes:
+            continue                                # 다른 탐지 모델(moji)이 말풍선으로 본 글이다
         x1, y1, x2, y2 = r.box
         crop = img[max(0, y1):y2, max(0, x1):x2]
         cols, g = find_columns(crop)

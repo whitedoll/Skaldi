@@ -119,6 +119,7 @@ class Pipeline:
         self.result_dir: Path | None = None   # 임시 작업 폴더로 돌 때 결과가 놓일 원래 자리(용어집도 여기서 찾는다)
         self._detector = None
         self._ocr = None
+        self._moji = None                     # MojiFinder. 못 열면 False
         self._client = None
         self._eraser = None
         self._layout = None
@@ -170,6 +171,21 @@ class Pipeline:
             console.print("[dim]말풍선 분할 모델 로드 중...[/dim]")
             self._layout = KoharuLayout(self.cfg)
         return self._layout
+
+    def _moji_bubbles(self, image: Image.Image, page: Page) -> list[list[int]]:
+        """다른 글자 탐지 모델이 말풍선 글로 본 상자들. 꺼져 있거나 모델을 못 열면 빈 목록."""
+        lc = self.cfg.layout
+        if not lc.moji or self._moji is False:
+            return []
+        try:
+            if self._moji is None:
+                from .moji import MojiFinder, moji_model_path
+                self._moji = MojiFinder(moji_model_path(self.cfg))
+            return self._moji.bubbles(image, lc.moji_threshold)
+        except Exception as e:  # noqa: BLE001
+            self._moji = False
+            page.warnings.append(f"moji 말풍선 찾기 실패, 이 단계 없이 계속합니다: {e}")
+            return []
 
     def layout_items(self, src: Path, image: Image.Image, force: bool = False) -> list | None:
         """분할 결과. layout/<이름>.json 에 있으면 그것을, 없으면 모델을 돌려 저장한다. 꺼져 있거나 실패하면 None."""
@@ -403,7 +419,8 @@ class Pipeline:
         # 남았다(test 011쪽 「はいっ……」 — 탐지 상자 안에 있었지만 나눈 뒤 어느 영역에도 안 들었다)
         if layout_items is not None and fill_bubbles:
             from .layout import BUBBLE_NOTE, missed_bubbles
-            for box, bubble in missed_bubbles(layout_items, weak, [r.box for r in regions], np.asarray(image.convert("L"))):
+            for box, bubble in missed_bubbles(layout_items, weak, [r.box for r in regions], np.asarray(image.convert("L")),
+                                              self._moji_bubbles(image, page)):
                 regions.append(Region(id=len(regions), kind="bubble_text", box=box, bubble_box=bubble, notes=BUBBLE_NOTE))
         if layout_items is not None and self.cfg.fill_missed():
             regions += self._missed_regions(layout_items, regions, image)

@@ -66,6 +66,7 @@ FFCResNetGenerator 와 같은 구조)은 원본 LaMa 의 구조를 이 프로젝
 |---|---|---|---|
 | [ogkalu/comic-text-and-bubble-detector](https://huggingface.co/ogkalu/comic-text-and-bubble-detector) | 말풍선·글자 탐지 | Apache-2.0 | |
 | [mayocream/koharu-layout-rfdetr-seg-2xl-1152](https://huggingface.co/mayocream/koharu-layout-rfdetr-seg-2xl-1152) | 글자·효과음 분할(기본 켜짐) | other(별도 조건) | **Manga109(학술·비상업)로 학습. 상업적으로 쓰지 말 것.** `layout.enabled: false` 로 끌 수 있다 |
+| [adambarbato/moji-detect-rfdetr](https://huggingface.co/adambarbato/moji-detect-rfdetr) | 놓친 손글씨 말풍선 찾기(`layout.moji`) | Apache-2.0 | 학습 자료를 공개하지 않는다. 정답은 Gemini 로 만들었다고 적혀 있다 |
 | [Hayai OCR v2.7](https://huggingface.co/JustANormalTinkerer/hayai-ocr-v2.7-supernova) | 글자 판독 | Apache-2.0 | **비상업 조건(CC BY-NC-SA)의 자료로 학습.** 상업적으로 쓰기 전에 확인할 것 |
 | [CharSpot base](https://huggingface.co/muscgab/manga-ocr-charspot-base) | 글자 판독 재확인 | Apache-2.0 | **비상업 조건(CC BY-NC-SA 4.0)의 자료가 학습에 들어 있다**(모델 저장소의 NOTICE.md) |
 | [deepghs/anime_face_detection](https://huggingface.co/deepghs/anime_face_detection) | 얼굴 위치 찾기(`render.avoid_faces`) | MIT | YOLOv8 구조(학습 도구 Ultralytics 는 AGPL-3.0). 상업적으로 쓰기 전에 확인할 것 |
