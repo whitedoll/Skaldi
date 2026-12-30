@@ -58,10 +58,9 @@ layout:                         # 말풍선·글자·효과음 분할 모델(koh
   sfx: true                     # 효과음으로 분할된 글자는 번역하지 않고 원본을 둔다(손글씨 효과음)
   erase: true                   # 지울 픽셀을 모델 글자 근처(외곽선 두께)로 줄이고 모델 글자는 꼭 지운다.
                                 # 반투명 말풍선에 비치는 그림 선·손까지 지우던 것을 막는다
-  fill_missed: auto             # 탐지기가 놓친 글 덩어리(통째로 놓친 세로 대사, 상자 밖으로 빠진 열)를 모델 글자
+  fill_missed: false            # 탐지기가 놓친 글 덩어리(통째로 놓친 세로 대사, 상자 밖으로 빠진 열)를 모델 글자
                                 # 마스크로 찾아 영역으로 보탠다. 손글씨 효과음도 대사로 잡혀(다른 작품 표본에서
-                                # 세 장에 두 곳꼴) 지워지고 번역될 수 있다.
-                                # auto: 가로쓰기(GUI '가로쓰기' 체크·--free-horizontal)일 때만 켠다 | true | false
+                                # 세 장에 두 곳꼴) 지워지고 번역될 수 있어 꺼 둔다
   fill_bubbles: true            # 탐지기가 놓친 작은 손글씨 말풍선(フッ♡, イクッ♡)을 보탠다. 탐지 점수만 낮춰 받지 않고, 분할 모델이
                                 # 글자로 봤고 말풍선 안(분할 모델의 말풍선이거나 닫힌 테두리)일 때만 받는다
   bubble_text_min: 0.05         # 이때 살펴볼 탐지 후보의 최저 점수
@@ -154,11 +153,9 @@ erase:
                                 # 글자 둘레 옅은 자국이 없어지고 작은 손글씨 말풍선 테두리가 깎이지 않는다.
                                 # 반투명·그라데이션·망점·그림이 비치는 말풍선은 저절로 빠져 지금처럼 지운다
   lama_large_size: 2048         # lama_large 를 돌릴 페이지 긴 변 상한(px). 이보다 큰 페이지만 줄여 돌린다
-  lama_size: 0                  # (big_lama 일 때만) LaMa 를 돌릴 페이지 긴 변(px), 0이면 원래 크기. 1024 쯤으로 줄이면
+  lama_size: 1024               # (big_lama 일 때만) LaMa 를 돌릴 페이지 긴 변(px), 0이면 원래 크기. 1024 쯤으로 줄이면
                                 # 두꺼운 자리에서 흰 얼룩·회색 줄이 덜 남는 대신 메운 자리가 흐려진다
-  lama_feather: 0               # 메운 자리 경계를 이 폭(px)만큼 흐리게 섞는다 (0이면 딱 잘라 붙임)
-  free_halo: keep               # 흰 외곽선 두른 말풍선 밖 세로 글: keep(외곽선 띠는 남기고 글자만 덮음)
-                                # | lama(띠까지 지움 — free_vertical: horizontal 일 때만 쓰인다)
+  lama_feather: 2               # 메운 자리 경계를 이 폭(px)만큼 흐리게 섞는다 (0이면 딱 잘라 붙임)
 
 render:
   default: pillow               # pillow | anytext | both
@@ -173,28 +170,18 @@ render:
   bubble_stroke_ratio: 0.15     # 말풍선 안 글자 외곽선 두께 (0이면 외곽선 없음)
   jpeg_quality: 95
   compare: true                 # both일 때 비교 이미지 저장
-  vertical_text: false          # 번역문을 세로로 쓰지 않는다(말풍선 갈래·라벨·말풍선 밖 세로 글 모두 가로로).
-                                # true 면 아래 overlap_vertical·label_vertical·free_vertical 설정대로 세로로도 쓴다.
-                                # GUI '세로쓰기 허용' 체크, CLI --vertical-text / --no-vertical-text
-  vertical_for_narrow: false    # true면 높이/폭이 narrow_ratio 이상인 상자는 세로쓰기
-  narrow_ratio: 2.5
-  overlap_vertical: short       # 좌우로 붙은 말풍선을 갈래별로 나눈 좁은 자리: short(한 열에 드는 웃음·외침만 세로) | all | off
-  vertical_short_len: 8         # 세로 한 열로 쓸 짧은 글의 최대 글자 수 (한글·영숫자만 셈, ♥ ~ ! ? 제외)
   overlap_layout: auto          # 겹친 말풍선 글자 자리: auto(네모·폴리곤 중 글자가 더 크게 들어가는 쪽, 같으면 네모) | rect | poly
   group_floor: 0.85             # 한 구름의 글자 크기를 맞출 때 기준 크기의 이 배 밑으로는 내리지 않음
-  free_vertical: vertical       # 말풍선 밖 긴 세로 글(나레이션·대사)을 어떻게 쓸지
-                                # vertical: 원문 열 자리에 세로로 (넓히면 긴 세로 나레이션이 그림을 덮어서)
-                                # horizontal: 원문 자리 근처를 이웃 글자까지만 조금 넓혀 가로로
-                                # off: 예전처럼 높이의 0.6 배까지 넓혀 가로로
-  free_line_chars: 7            # horizontal 에서 한 줄에 원문 글자 크기로 이만큼은 들어가게 넓히려 한다
-  free_vertical_min_len: 16     # 가장 긴 열이 이 글자 수 이상일 때만. 짧은 열은 가로로 바꿔도 조금만 넓어지고
-                                # 가로쓰기가 더 크고 읽기 쉽다 (실측: test02 열 평균 24자, Sevengar 11자.
-                                # 18 이면 test02 314쪽 열이 가로로 바뀌어 인물을 덮었다)
+  # 말풍선 밖 긴 세로 글(나레이션·대사)은 원문 자리 근처를 이웃 글자까지만 조금 넓혀 가로로 쓴다
+  free_line_chars: 7            # 한 줄에 원문 글자 크기로 이만큼은 들어가게 넓히려 한다
+  free_vertical_min_len: 16     # 가장 긴 열이 이 글자 수 이상이면 긴 세로 글로 본다. 짧은 열은 높이의 0.6배까지 넓혀도
+                                # 조금만 넓어지고 글자가 더 크다 (실측: test02 열 평균 24자, Sevengar 11자.
+                                # 18 이면 test02 314쪽 글이 넓어져 인물을 덮었다)
   bubble_group_floor: 0.8       # 원문 글자 크기가 같은 말풍선 대사끼리 번역문 크기를 맞춘다. 가장 작게 들어간 크기에
                                 # 맞추되 기준 크기의 0.8배 밑으로는 내리지 않는다 (0이면 끔)
   free_place: true              # 말풍선 밖 대사·나레이션을 사람이 식자하듯 놓는다: 원문보다 조금 큰 가로 덩어리로 만들어 근처의
                                 # 빈 그림 위로 옮기고, 한 상자에 든 여러 사람의 말은 나눠 원문 색으로 쓴다.
-                                # false 면 예전처럼 원문 상자 안에 맞춘다. 세로로 쓰는 글에는 쓰이지 않는다
+                                # false 면 예전처럼 원문 상자 안에 맞춘다
   free_grow: 1.2                # free_place 일 때 글자 크기 목표 = 원문 글자 크기의 이 배. 자리가 없으면 줄인다
   avoid_faces: true             # free_place 일 때 얼굴을 찾아(작은 모델, CPU) 그 위에는 되도록 글을 놓지 않는다
   free_group_floor: 0.7         # 원문 글자 크기가 같은 세로 글끼리 번역문 크기를 맞춘다. 한 곳이 좁아 작아져도
@@ -210,30 +197,17 @@ render:
                                 # 줄을 바꾸고, 그래도 넘칠 때만 더 줄인다. 크기를 더 고르게 하려면 올린다 (0이면 끔)
   word_src_ratio: 0.7           # 단어 중간을 끊기 전에 원문 크기의 이 배까지는 단어 단위로 줄여 본다.
                                 # 끊긴 단어가 거슬리면 내리고, 크기 차이가 거슬리면 min_src_ratio 와 같게 둔다
-  match_style: true             # 원문 글꼴 계열(고딕/명조/손글씨) 판정. match_font 를 끄면 획 굵기로만 잰다(order_by: panel).
-                                # 거의 전부를 손글씨로 답하면 판정을 버리고 고딕으로 둔다.
-                                # 그릴 때 반영 여부는 아래 match_font 가 정한다
-  match_weight: true            # 원문 굵기(굵은 글씨)를 따라감. 끄면 모두 보통 굵기
-  match_font: false             # 그릴 때 위 판정(계열·굵기)대로 글꼴을 바꾼다. 끄면 모두 기본 고딕 한 가지로 통일.
-                                # 판정은 손글씨 효과음 가려내기에도 쓰여 그대로 돈다
-                                # (GUI '원문 글꼴 따라가기', CLI --match-font / --no-match-font)
-  hand_dialogue: true           # match_font 를 꺼도 말풍선 안 손글씨 대사는 손글씨 글꼴로 그린다. 인쇄 글꼴과 모양을 견줘 가린다
+  match_style: true             # 말풍선 안 글자가 인쇄체인지 손글씨인지 획 굵기로 가린다(효과음 가려내기·손글씨 대사용).
+                                # 그리는 글꼴은 손글씨 대사만 다르고 모두 기본 고딕이다
+  hand_dialogue: true           # 말풍선 안 손글씨 대사는 손글씨 글꼴로 그린다. 인쇄 글꼴과 모양을 견줘 가린다
   match_color: true             # 원문 획 색·외곽선 색을 따라감 (컬러 페이지)
   bold_stroke_ratio: 0.19       # 획 폭(거리변환 능선 중앙값×2)/글자 크기 가 이 값 이상이면 굵은 글씨로 봄
-  fake_bold_ratio: 0.025        # 굵은 자형이 없는 폰트(손글씨)의 획을 같은 색으로 덧대는 두께
-  fake_bold_styles: [hand]      # 이 계열에서 weight=bold 일 때 획을 두껍게
-  fonts:                        # 계열_굵기 → 폰트 파일 (없는 항목은 paths.font 로 대체)
+  fonts:                        # 용도 → 폰트 파일 (없는 항목은 paths.font 로 대체)
     gothic: fonts/NanumSquareRoundB.ttf
-    gothic_bold: fonts/NanumSquareRoundEB.ttf
-    mincho: fonts/NanumMyeongjo-Regular.ttf
-    mincho_bold: fonts/NanumMyeongjo-Bold.ttf
-    hand: fonts/NanumPenScript-Regular.ttf
-    hand_bold: fonts/NanumPenScript-Regular.ttf     # 붓 서체는 한글이 뭉개져 펜 서체를 씀
+    hand: fonts/NanumPenScript-Regular.ttf      # 붓 서체는 한글이 뭉개져 펜 서체를 씀
     fallback: fonts/NanumSquareRoundB.ttf   # 손글씨 폰트에 없는 ♥ 〜 … 를 대신 그림
   font_scale:                   # 폰트별 크기 보정
     hand: 1.42
-    hand_bold: 1.42
-    mincho: 1.0
 
 anytext:
   repo: tolgacangoz/anytext

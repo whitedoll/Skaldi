@@ -31,7 +31,7 @@ MAX_WAIT = 8 * 24 * 3600    # 이보다 오래 기다려야 하면(주간 한도
 
 # 실행 한 건을 이루는 값들(GUI 실행 탭의 입력·체크박스와 같은 순서)
 SPEC_KEYS = ["paths_text", "out_root", "config_name", "renderer", "force", "rerender", "debug", "as_zip",
-             "skip_front", "free_horizontal", "match_font", "review", "review_model", "vertical_text", "cover",
+             "skip_front", "review", "review_model", "cover",
              "sfx", "letter_rounds", "claude_resume", "wait_limit", "skip_wordless",
              "letter_local", "review_send", "polish_only"]
 # skip_wordless·letter_local 은 맨 뒤에 붙였다. 예전에 저장한 예약(값이 없음)은 기본값 True 로 돈다. review_send·polish_only 는 없으면 설정 파일 값
@@ -71,10 +71,7 @@ def build_cmd(spec: dict[str, Any], targets: list[str], resume: bool = False) ->
         flags.append("--no-skip-wordless")
     review = bool(spec.get("review"))
     # 체크박스는 설정 파일 값으로 채워 두었다가 사용자가 바꾼 상태를 그대로 넘긴다(설정 파일보다 우선)
-    flags += ["--free-horizontal" if spec.get("free_horizontal") else "--no-free-horizontal",
-              "--match-font" if spec.get("match_font") else "--no-match-font",
-              "--review" if review else "--no-review",
-              "--vertical-text" if spec.get("vertical_text") else "--no-vertical-text",
+    flags += ["--review" if review else "--no-review",
               "--cover" if spec.get("cover") else "--no-cover",
               "--sfx" if spec.get("sfx") else "--no-sfx",
               "--letter-rounds", str(int(spec.get("letter_rounds") or 1)),

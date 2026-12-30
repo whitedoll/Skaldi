@@ -46,7 +46,7 @@ def set_out(path: str) -> Path:
     global OUT
     OUT = Path(path.strip().strip(chr(34))).expanduser() if path.strip() else DEFAULT_OUT
     return OUT
-COLS = ["id", "order", "category", "render", "text_ja", "text_ko", "needs_review", "style", "weight", "notes"]
+COLS = ["id", "order", "category", "render", "text_ja", "text_ko", "needs_review", "style", "notes"]
 CATEGORIES = ["dialogue", "narration", "label", "sfx", "filler", "unknown"]
 UPLOADS = CFG.abs(Path("input"))
 IMAGE_SUFFIXES = {".webp", ".jpg", ".jpeg", ".png", ".bmp"}
@@ -351,15 +351,13 @@ SEND_CHOICES = [("글자만 (의심되는 곳만 글자 조각)", "text"), ("페
                 ("자동 (Claude 는 페이지 그림, 다른 CLI 는 글자만)", "auto")]
 
 
-def config_toggles(config_name: str) -> tuple[bool, bool, bool, str, bool, bool, bool, int, bool, str, bool]:
-    """설정 파일의 (세로 글 가로쓰기, 원문 글꼴 따라가기, AI 대사검수, 검수 모델, 세로쓰기 허용, 표지 다시 그리기,
-    효과음·신음 번역, 식자 횟수, 손글씨 로컬, 검수에 보내는 것, 한 권 대사 다듬기만). 체크박스 처음 값으로 쓴다."""
+def config_toggles(config_name: str) -> tuple[bool, str, bool, bool, int, bool, str, bool]:
+    """설정 파일의 (AI 대사검수, 검수 모델, 표지 다시 그리기, 효과음·신음 번역, 식자 횟수, 손글씨 로컬, 검수에 보내는 것, 한 권 대사 다듬기만). 체크박스 처음 값으로 쓴다."""
     try:
         c = load_config(ROOT / (config_name or "config.yaml"))
     except Exception:  # noqa: BLE001  (깨진 설정 파일이라도 화면은 뜨게)
-        return False, False, False, "sonnet", False, False, False, 1, True, "text", False
-    return (c.render.free_vertical == "horizontal", c.render.match_font, c.review.enabled,
-            c.review.model or "sonnet", c.render.vertical_text, c.cover.enabled, c.review.extras,
+        return False, "sonnet", False, False, 1, True, "text", False
+    return (c.review.enabled, c.review.model or "sonnet", c.cover.enabled, c.review.extras,
             max(1, c.review.letter_rounds), c.review.letter_backend == "local", c.review.send, c.review.polish_only)
 
 
@@ -554,7 +552,7 @@ def load_page(rel: str, renderer: str):
     jp, out_dir, src = _paths(rel)
     page = Page.load(jp)
     rendered = out_dir / renderer / src.name
-    rows = [[r.id, r.order, r.category, r.render, r.text_ja, r.text_ko, r.needs_review, r.style, r.weight, r.notes]
+    rows = [[r.id, r.order, r.category, r.render, r.text_ja, r.text_ko, r.needs_review, r.style, r.notes]
             for r in page.ordered()]
     warn = "\n".join(page.warnings)
     orig = Image.open(src).convert("RGB") if src.exists() else None
@@ -593,9 +591,6 @@ def save_and_render(rel: str, renderer: str, rows):
         st = str(row[7]).strip()
         if st in ("gothic", "mincho", "hand"):
             r.style = st
-        wt = str(row[8]).strip()
-        if wt in ("regular", "bold"):
-            r.weight = wt
         # 그리기 여부에 맞춰 지우기 방식도 맞춘다
         if not r.render:
             r.erase = "none"
@@ -652,17 +647,7 @@ def build() -> gr.Blocks:
                 wordless_cb = gr.Checkbox(label="대사 없는 뒷장 건너뛰기", value=True,
                                           info="책 절반 이후(wordless.after)에서 그림만·효과음만 있는 장은 "
                                                "번역·AI 대사검수 없이 원본을 둔다. 끄면 그런 장도 평소처럼 처리한다")
-            _fh, _mf, _rv, _rm, _vt, _cv, _sx, _lr, _ll, _sd, _po = config_toggles("config.yaml")
-            with gr.Row():
-                horiz_cb = gr.Checkbox(label="말풍선 밖 세로 글 가로쓰기", value=_fh,
-                                       info="긴 세로 나레이션·대사를 원문 자리 근처에 가로로 쓰고 흰 외곽선 띠까지 지운다. "
-                                            "끄면 원문처럼 세로로 쓴다")
-                font_cb = gr.Checkbox(label="원문 글꼴 따라가기", value=_mf,
-                                      info="원문이 손글씨·명조·굵은 글씨면 맞는 글꼴로 그린다. "
-                                           "끄면 모두 기본 고딕 한 가지(보통 굵기)로 통일한다")
-                vert_cb = gr.Checkbox(label="세로쓰기 허용", value=_vt,
-                                      info="끄면 번역문을 모두 가로로 쓴다(말풍선 갈래·라벨·말풍선 밖 세로 글까지). "
-                                           "말풍선 밖 세로 글은 가로쓰기를 켠 것처럼 흰 외곽선 띠까지 지운다")
+            _rv, _rm, _cv, _sx, _lr, _ll, _sd, _po = config_toggles("config.yaml")
             with gr.Row():
                 review_cb = gr.Checkbox(label="AI 대사검수 (번역·깔끔함)", value=_rv,
                                         info="그린 뒤 고른 검수 모델로 장마다 오역·판독 오류를 고치고 (페이지 그림을 보낼 때) 덜 지운 자국을 경고로 남긴다. "
@@ -730,10 +715,10 @@ def build() -> gr.Blocks:
             clear_btn.click(lambda: "", None, path, queue=False)
             up.upload(accept_upload, [up, path], path)
             out_btn.click(lambda cur: pick_out(cur), out_box, out_box, queue=False)
-            toggles = [horiz_cb, font_cb, review_cb, review_dd, vert_cb, cover_cb, sfx_cb, letter_dd,
+            toggles = [review_cb, review_dd, cover_cb, sfx_cb, letter_dd,
                        letter_local_cb, send_dd, polish_cb]          # config_toggles 와 같은 순서
             spec_inputs = [path, out_box, cfg_name, renderer, force, rerender, debug_cb, zip_cb, front_cb,
-                           horiz_cb, font_cb, review_cb, review_dd, vert_cb, cover_cb, sfx_cb, letter_dd, resume_cb,
+                           review_cb, review_dd, cover_cb, sfx_cb, letter_dd, resume_cb,
                            wait_cb, wordless_cb, letter_local_cb, send_dd, polish_cb]        # 순서는 runner.SPEC_KEYS 와 같다
             run_btn.click(run_pipeline, spec_inputs, [prog, log])
             est_btn.click(estimate_text, spec_inputs, est_box, queue=False)
@@ -771,8 +756,8 @@ def build() -> gr.Blocks:
             with gr.Row():
                 orig_img = gr.Image(label="원본", type="pil", height=700)
                 out_img = gr.Image(label="결과", type="pil", height=700)
-            table = gr.Dataframe(headers=COLS, datatype=["number", "number", "str", "bool", "str", "str", "bool", "str", "str", "str"],
-                                 interactive=True, wrap=True, label="영역 (text_ko·category·render·style·weight 수정 가능)")
+            table = gr.Dataframe(headers=COLS, datatype=["number", "number", "str", "bool", "str", "str", "bool", "str", "str"],
+                                 interactive=True, wrap=True, label="영역 (text_ko·category·render·style 수정 가능)")
             warn = gr.Textbox(label="경고", lines=3)
             save_btn = gr.Button("저장 후 다시 그리기", variant="primary")
             status = gr.Textbox(label="상태", lines=3)

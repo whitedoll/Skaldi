@@ -84,15 +84,6 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--debug", action="store_true",
                     help="작업 폴더(<이름>_ko/)에 중간 산출물(src·json·clean)을 남기고 debug/ 에 글자 상자·"
                          "말풍선 상자·글자 자리를 겹쳐 그린 그림도 남긴다. 없으면 결과(zip 또는 이미지)만 남는다")
-    ap.add_argument("--free-horizontal", action=argparse.BooleanOptionalAction, default=None,
-                    help="말풍선 밖 긴 세로 글을 원문 자리 근처에 가로로 쓰고 흰 외곽선 띠까지 지운다 "
-                         "(--no-free-horizontal 이면 세로로). 주지 않으면 설정 파일의 render.free_vertical")
-    ap.add_argument("--match-font", action=argparse.BooleanOptionalAction, default=None,
-                    help="원문 글꼴 계열·굵기를 따라간다 (--no-match-font 면 모두 기본 고딕 한 가지). "
-                         "주지 않으면 설정 파일의 render.match_font")
-    ap.add_argument("--vertical-text", action=argparse.BooleanOptionalAction, default=None,
-                    help="번역문을 세로로 쓰는 것을 허용한다(--no-vertical-text 면 말풍선·라벨·말풍선 밖 글 모두 가로로). "
-                         "주지 않으면 설정 파일의 render.vertical_text")
     ap.add_argument("--cover", action=argparse.BooleanOptionalAction, default=None,
                     help="표지(첫 장) 제목 로고를 Claude CLI 가 SVG 로 다시 그린다. 주지 않으면 설정 파일의 cover.enabled")
     ap.add_argument("--cover-locate", choices=["vlm", "seg"], default=None,
@@ -137,10 +128,6 @@ def main(argv: list[str] | None = None) -> int:
         cfg.llm.backend = args.backend
     if args.ocr:
         cfg.ocr.backend = args.ocr
-    if args.free_horizontal is not None:
-        cfg.set_free_horizontal(args.free_horizontal)
-    if args.match_font is not None:
-        cfg.set_match_font(args.match_font)
     if args.review is not None:
         cfg.review.enabled = args.review
     if args.polish_only is not None:
@@ -165,9 +152,6 @@ def main(argv: list[str] | None = None) -> int:
         cfg.cover.enabled = args.cover
     if args.cover_locate:
         cfg.cover.locate = args.cover_locate
-    if args.vertical_text is not None:
-        cfg.render.vertical_text = args.vertical_text
-    cfg.apply_vertical_policy()                 # 다른 스위치를 다 적용한 뒤에(세로쓰기를 막으면 모두 가로로)
     # --files 로 장을 직접 고른 사람은 그 장을 처리하려는 것이다. 표지를 골랐는데 말없이
     # 건너뛰면 당황스러우므로 앞장 판정을 끈다.
     if args.no_skip_front or args.files:

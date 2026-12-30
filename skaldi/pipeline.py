@@ -422,7 +422,7 @@ class Pipeline:
             for box, bubble in missed_bubbles(layout_items, weak, [r.box for r in regions], np.asarray(image.convert("L")),
                                               self._moji_bubbles(image, page)):
                 regions.append(Region(id=len(regions), kind="bubble_text", box=box, bubble_box=bubble, notes=BUBBLE_NOTE))
-        if layout_items is not None and self.cfg.fill_missed():
+        if layout_items is not None and self.cfg.layout.fill_missed:
             regions += self._missed_regions(layout_items, regions, image)
         clip_to_panel(regions, layout_items)
         for i, r in enumerate(regions):
@@ -521,19 +521,18 @@ class Pipeline:
                     order_and_classify(self.cfg, self.client, image, page)
             sub["순서"] = time.time() - ts
             ts = time.time()
-            # 원문 글꼴을 따라 그릴 때만 비전 모델에 묻는다. 효과음 가려내기에는 획 굵기로 충분하다
-            by_pixel = by_panel and not self.cfg.render.match_font
-            if self.cfg.render.match_style and by_pixel:
+            # order_by: vision 일 때만 비전 모델에 묻는다. 효과음 가려내기에는 획 굵기로 충분하다
+            if self.cfg.render.match_style and by_panel:
                 pixel_styles(np.array(image.convert("L")), page)
             elif self.cfg.render.match_style:
                 with TOKENS.scope(stage="글꼴"):
                     classify_styles(self.cfg, self.client, image, page)
             sub["글꼴"] = time.time() - ts
             # 번역 전에 글꼴 판정을 원문 획으로 보정한다 (번역 단계의 손글씨 효과음 판정이 이 값을 쓴다)
-            if not by_pixel:
+            if not by_panel:
                 pixel_style_check(np.array(image.convert("L")), page)
             self._mark_layout_sfx(page, layout_items)     # 아래 cross_check 전에: 효과음은 이미 원본을 둔다
-            if not by_pixel:
+            if not by_panel:
                 page.models["vision"] = self.cfg.llm.vision_model
         else:
             from .order import heuristic_order

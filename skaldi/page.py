@@ -43,7 +43,6 @@ class Region(BaseModel):
     cols: list[list[int]] | None = None       # 여러 열을 열마다 읽었을 때의 열 상자(오른쪽 열부터)
     split_from: int | None = None             # 색으로 나눈 조각이면 원래 탐지 상자 번호 (따옴표 대사가 없으면 다시 합친다)
     text_color: str = "black"                 # 말풍선 배경이 어두우면 white (지우기 단계에서 결정)
-    vertical: bool = False                    # 세로쓰기로 그렸는지
     style: str = "gothic"                     # 글꼴 계열: gothic(고딕/인쇄체) | mincho(명조) | hand(손글씨)
     handwritten: bool | None = None           # 손으로 쓴 글씨인가(handwriting.py). None 이면 아직 안 쟀다
     weight: str = "regular"                   # regular | bold (획 두께로 측정)
@@ -59,7 +58,7 @@ class Region(BaseModel):
     target_box: list[int] | None = None       # 글자를 넣을 영역 (말풍선 넓히기 등으로 조정된 값)
     angle: float = 0.0                        # 원문 글자 기울기(도, 반시계 +). 0 이면 똑바로 그린다
     rot_box: list[float] | None = None        # 기운 글자의 배치 상자: [중심x, 중심y, 폭, 높이] (세운 좌표의 크기)
-    writing: str = "auto"                     # auto(가로쓰기) | vertical(세로 한 열 라벨) | vcols(여러 열 세로쓰기) | hcols(긴 세로 글을 원문 자리 근처에 가로로) | sideways(가로 한 줄을 90° 돌림)
+    writing: str = "auto"                     # auto(가로쓰기) | hcols(긴 세로 글을 원문 자리 근처에 가로로). 예전 JSON 에는 vertical·vcols 도 있다
     placed: list[list[int]] | None = None     # render.free_place 로 옮겨 놓은 자리들(말 하나에 상자 하나). 그릴 때마다 다시 정한다
     poly: list[list[int]] | None = None       # 겹친 말풍선에서 폴리곤 배치를 고른 경우의 글자 자리 다각형 [[x, y], ...]
     group: int | None = None                  # 겹친 말풍선을 나눠 쓴 묶음 번호. 같은 묶음은 글자 크기를 맞춘다

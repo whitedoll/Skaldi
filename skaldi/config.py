@@ -83,12 +83,10 @@ class EraseCfg(BaseModel):
     widen_max_lines: int = 3        # 이 줄 수 이내로 들어가도록 넓힌다
     widen_max_ratio: float = 0.6    # 원래 폭 대비 최대 확장 비율
     widen_min_font_ratio: float = 0.8  # 이 비율 이상 크기로 들어가면 넓히지 않음
-    lama_size: int = 0              # (big_lama 일 때만) LaMa 를 돌릴 페이지 긴 변(px). 0 이면 원래 크기. 1024 쯤으로 줄여
+    lama_size: int = 1024           # (big_lama 일 때만) LaMa 를 돌릴 페이지 긴 변(px). 0 이면 원래 크기. 1024 쯤으로 줄여
                                     # 돌리면 흰 외곽선 띠처럼 두꺼운 자리에서 흰 얼룩·회색 줄이 덜 남는다(메운 자리만 원래
                                     # 크기로 되돌려 붙임). 대신 메운 자리가 흐려진다. lama_large 는 lama_large_size 를 쓴다
-    lama_feather: int = 0           # 메운 자리와 원본의 경계를 이 폭(px)만큼 흐리게 섞는다 (0이면 딱 잘라 붙임)
-    free_halo: str = "keep"         # 흰 외곽선을 두른 말풍선 밖 세로 글: keep(외곽선 띠는 두고 글자만 흰색으로 덮음)
-                                    # | lama(외곽선 띠까지 LaMa 로 지움 — 가로로 다시 쓸 때 세로 띠가 남지 않는다)
+    lama_feather: int = 2           # 메운 자리와 원본의 경계를 이 폭(px)만큼 흐리게 섞는다 (0이면 딱 잘라 붙임)
 
 
 class RenderCfg(BaseModel):
@@ -103,22 +101,13 @@ class RenderCfg(BaseModel):
     bubble_stroke_ratio: float = 0.05   # 말풍선 안 글자의 외곽선 두께 비율 (0이면 없음)
     jpeg_quality: int = 95
     compare: bool = True
-    vertical_for_narrow: bool = False   # 좁고 긴 상자는 세로쓰기
-    # 번역문을 세로로 쓰는 것을 허용할지. false 면 말풍선 갈래·라벨·말풍선 밖 세로 글까지 모두 가로로 쓴다
-    # (Config.apply_vertical_policy). 예전 설정 파일과 같게 하려고 코드 기본은 true, config.yaml 은 false
-    vertical_text: bool = True
-    narrow_ratio: float = 2.5           # 높이/폭 이 이 값 이상이면 '좁고 긴' 상자
     overlap_layout: str = "auto"        # 겹친 말풍선 글자 자리: auto(네모·폴리곤 중 작은 글자가 더 큰 쪽, 같으면 네모) | rect | poly
-    vertical_short_len: int = 8         # short 모드에서 세로 한 열로 쓸 수 있는 글자 수 (한글·영숫자만 셈)
     group_floor: float = 0.85           # 한 구름 묶음의 글자 크기를 맞출 때 기준 크기의 이 배 밑으로는 내리지 않음
-    free_vertical: str = "vertical"     # 말풍선 밖 긴 세로 글(나레이션·대사)을 어떻게 쓸지:
-                                        # vertical(true, 원문 열 자리에 세로로) | horizontal(원문 자리 근처를 이웃까지만
-                                        # 조금 넓혀 가로로) | off(false, 예전처럼 높이의 0.6 배까지 넓혀 가로로)
-    free_vertical_min_len: float = 16   # 가장 긴 열이 이 글자 수 이상일 때만 위 방식을 쓴다(짧으면 늘 가로쓰기)
-    free_line_chars: int = 7            # horizontal 에서 한 줄에 원문 글자 크기로 이만큼은 들어가게 넓히려 한다
-                                        # (이웃 글자·페이지 끝까지만)
+    # 말풍선 밖 긴 세로 글(나레이션·대사)은 원문 자리 근처를 이웃까지만 조금 넓혀 가로로 쓴다
+    free_vertical_min_len: float = 16   # 가장 긴 열이 이 글자 수 이상이면 긴 세로 글로 본다(짧으면 높이의 0.6 배까지 넓힌다)
+    free_line_chars: int = 7            # 한 줄에 원문 글자 크기로 이만큼은 들어가게 넓히려 한다(이웃 글자·페이지 끝까지만)
     # 말풍선 밖 대사·나레이션을 사람이 식자하듯 놓는다: 원문보다 조금 큰 가로 덩어리로 만들어 근처의 빈 그림 위로 옮기고,
-    # 한 상자의 여러 사람 말은 나눠 쓴다(placement.py). 끄면 원문 상자 안에 맞춘다. 세로로 쓰는 글에는 안 쓰인다
+    # 한 상자의 여러 사람 말은 나눠 쓴다(placement.py). 끄면 원문 상자 안에 맞춘다
     free_place: bool = False
     free_grow: float = 1.2              # free_place 일 때 글자 크기 목표 = 원문 글자 크기의 이 배 (자리가 없으면 줄인다)
     avoid_faces: bool = True            # free_place 일 때 얼굴을 찾아 그 위에는 되도록 놓지 않는다(faces.py, CPU)
@@ -127,8 +116,6 @@ class RenderCfg(BaseModel):
     face_file: str = "face_detect_v1.4_s/model.onnx"
     free_group_floor: float = 0.7       # 원문 크기가 같은 세로 글끼리 크기를 맞출 때, 원문 크기의 이 배 밑으로는 안 내림
     bubble_group_floor: float = 0.8     # 원문 크기가 같은 말풍선 대사끼리 크기를 맞출 때, 기준 크기의 이 배 밑으로는 안 내림 (0이면 끔)
-    overlap_vertical: str = "short"     # 좌우로 붙은 말풍선을 나눠 좁고 길어진 자리: short(한 열에 드는 짧은 웃음·외침만 세로)
-                                        # | all(여러 열 세로쓰기도 더 크게 들어가면) | off(항상 가로)
     match_size: bool = True             # 원문 글자 크기를 재서 기준 크기로 쓴다. 끄면 페이지 높이 비례
     src_font_scale: float = 0.79        # 원문 글자 크기 추정 계수. 올리면 전체적으로 크게 그린다
     min_src_ratio: float = 0.8          # 원문 글자 크기의 이 배 밑으로는 줄이지 않는다(안 들어가면 단어 중간에서도
@@ -136,37 +123,17 @@ class RenderCfg(BaseModel):
     bubble_grow: float = 1.0            # 말풍선 대사는 원문 크기의 이 배까지 키워 말풍선을 채운다(안 들어가면 줄인다). 1 이면 원문 크기까지
     word_src_ratio: float = 0.7         # 단어 중간을 끊기 전에 원문 크기의 이 배까지는 단어 단위로 줄여 본다
                                         # (min_src_ratio 보다 작아야 쓰인다. 0 이면 바로 끊는다)
-    match_style: bool = True            # 원문 글꼴 계열(고딕/명조/손글씨)을 따라감. 끄면 모두 기본 고딕
-    match_weight: bool = True           # 원문 굵기(굵은 글씨)를 따라감. 끄면 모두 보통 굵기
-    # 그릴 때 위 두 판정(계열·굵기)을 글꼴에 반영할지. 끄면 한 페이지가 모두 기본 고딕 한 가지가 된다.
-    # 판정 자체는 손글씨 효과음 가려내기에도 쓰이므로 이 스위치는 그리기에만 영향을 준다
-    match_font: bool = False
-    hand_dialogue: bool = True          # match_font 를 꺼도 말풍선 안 손글씨 대사는 손글씨 글꼴로 그린다(handwriting.py)
+    match_style: bool = True            # 말풍선 안 글자가 인쇄체인지 손글씨인지 가린다(효과음 가려내기·손글씨 대사용).
+                                        # 그리는 글꼴은 손글씨 대사(hand_dialogue)만 다르고 모두 기본 고딕이다
+    hand_dialogue: bool = True          # 말풍선 안 손글씨 대사는 손글씨 글꼴로 그린다(handwriting.py)
     match_color: bool = True            # 원문 획·외곽선 색을 따라감
-    fonts: dict[str, str] = Field(default_factory=dict)        # {gothic, gothic_bold, mincho, mincho_bold, hand, hand_bold}
+    fonts: dict[str, str] = Field(default_factory=dict)        # {gothic, hand, fallback}
     font_scale: dict[str, float] = Field(default_factory=dict) # 폰트별 크기 보정 (손글씨체는 작게 보여서 키움)
     bold_stroke_ratio: float = 0.19     # 획 두께/글자 크기 가 이 값 이상이면 bold
-    fake_bold_ratio: float = 0.025      # 진짜 굵은 자형이 없는 폰트에서 획을 덧대는 두께 비율
-    fake_bold_styles: list[str] = Field(default_factory=lambda: ["hand"])
     follow_angle: bool = True           # 원문이 기울어 있으면 번역문도 같은 각도로 돌려 그림
     draw_labels: bool = True            # 라벨(제목·이름표·간판·화면 글자)도 번역해 그림
     cover_labels: bool = False          # zip 의 첫 이미지(표지)의 라벨도 그릴지. 표지 제목은 원본을 둔다
-    label_vertical: str = "stack"       # 원문이 세로 한 열인 라벨: stack(세로쓰기) | sideways(가로 한 줄을 90° 돌림)
-                                        # | off(다른 글자처럼 가로쓰기)
     supersample_below: int = 35         # 이 크기(px) 미만 글자는 크게 그려 줄여서 계단 현상을 줄임
-
-    @field_validator("free_vertical", mode="before")
-    @classmethod
-    def _free_mode(cls, v: Any) -> str:
-        """예전 설정의 true/false 도 받는다."""
-        if v is True:
-            return "vertical"
-        if v is False or v is None:
-            return "off"
-        v = str(v).strip().lower()
-        if v not in ("vertical", "horizontal", "off"):
-            raise ValueError(f"render.free_vertical 은 vertical | horizontal | off 중 하나: {v}")
-        return v
 
 
 class LayoutCfg(BaseModel):
@@ -175,9 +142,9 @@ class LayoutCfg(BaseModel):
     sfx: bool = True                    # 효과음으로 분할된 글자는 번역해 그리지 않고 원본을 둔다
     body: bool = False                  # 말풍선 본체를 모델 윤곽으로도 재어 넓은 쪽을 쓴다(효과는 거의 중립)
     erase: bool = True                  # 지울 픽셀을 모델 글자 근처로 줄인다(비치는 그림 선·손을 안 지운다)
-    # 탐지기가 놓친 글 덩어리를 모델 글자 마스크로 찾아 영역으로 보탠다. 손글씨 효과음도 잡혀서 auto(None)는
-    # 가로쓰기(render.free_vertical: horizontal)일 때만 켠다. true/false 로 적으면 그 값을 따른다
-    fill_missed: bool | None = None
+    # 탐지기가 놓친 글 덩어리를 모델 글자 마스크로 찾아 영역으로 보탠다. 손글씨 효과음도 잡혀 번역될 수 있어
+    # 기본은 끈다
+    fill_missed: bool = False
     # 탐지기가 놓친 작은 손글씨 말풍선을, 분할 모델이 글자로 봤고 말풍선 안이라는 근거도 있을 때만 보탠다(layout.missed_bubbles)
     fill_bubbles: bool = True
     # 두 모델이 모두 놓친 손글씨 말풍선(あっ, はぁ)을 만화 글자 탐지 모델(moji)로 한 번 더 찾는다. CPU 로 장당 약 0.5초
@@ -190,7 +157,8 @@ class LayoutCfg(BaseModel):
     @field_validator("fill_missed", mode="before")
     @classmethod
     def _fill_auto(cls, v: Any) -> Any:
-        return None if isinstance(v, str) and v.strip().lower() == "auto" else v
+        """예전 설정 파일의 auto 는 끔으로 읽는다."""
+        return False if v is None or isinstance(v, str) and v.strip().lower() == "auto" else v
     repo: str = "mayocream/koharu-layout-rfdetr-seg-2xl-1152"
     bubble_threshold: float = 0.5       # 모델 카드 권장값
     text_threshold: float = 0.25
@@ -326,53 +294,6 @@ class Config(BaseModel):
     review: ReviewCfg = ReviewCfg()
     cover: CoverCfg = CoverCfg()
     anytext: AnyTextCfg = AnyTextCfg()
-
-    def set_free_horizontal(self, on: bool) -> None:
-        """말풍선 밖 긴 세로 글 가로쓰기를 켜고 끈다(GUI 체크박스·CLI --free-horizontal).
-
-        켜면 함께 검증한 지우기 설정까지 맞춘다 — 가로로 쓰면서 흰 외곽선 띠를 남기면 세로 열 모양 얼룩이
-        남고(free_halo=lama), 원래 해상도로 메우면 두꺼운 띠 자리에 흰 얼룩·회색 줄이 남는다(lama_size 1024 —
-        big_lama 일 때만 쓰인다. lama_large 는 원래 크기에서도 얼룩이 없어 lama_large_size 로 돈다).
-        메운 자리 경계도 살짝 흐린다(lama_feather 2). 놓친 글 보충(layout.fill_missed: auto)도 이 스위치를 따른다.
-        그래서 config.yaml 에 이 스위치만 켜면 예전 config_horizontal.yaml 프리셋과 같아진다.
-        설정 파일에 이미 다른 값을 적어 두었으면 그 값을 따른다. 끄면 쓰기 방식만 세로로 되돌린다."""
-        if on:
-            self.render.free_vertical = "horizontal"
-            if self.erase.free_halo == "keep":
-                self.erase.free_halo = "lama"
-            if self.erase.lama_size <= 0:
-                self.erase.lama_size = 1024
-            if self.erase.lama_feather <= 0:
-                self.erase.lama_feather = 2
-        elif self.render.free_vertical == "horizontal":
-            self.render.free_vertical = "vertical"
-
-    def fill_missed(self) -> bool:
-        """놓친 글 보충을 할지. layout.fill_missed 가 auto 면 가로쓰기일 때만."""
-        v = self.layout.fill_missed
-        return (self.render.free_vertical == "horizontal") if v is None else bool(v)
-
-    def apply_vertical_policy(self) -> None:
-        """render.vertical_text 가 false 면 세로쓰기를 낳는 설정을 모두 가로로 돌린다.
-
-        말풍선 밖 긴 세로 글은 가로쓰기와 같은 방식(set_free_horizontal)으로 바꾸되, 놓친 글 보충(fill_missed)은
-        따로 켜 두지 않았으면 끈 채로 둔다 — 세로를 없애려는 것이지 손글씨 효과음까지 번역하려는 게 아니다.
-        CLI·GUI 의 다른 스위치를 다 적용한 뒤 마지막에 부른다(--no-free-horizontal 이 세로로 되돌리지 않게)."""
-        rc = self.render
-        if rc.vertical_text:
-            return
-        rc.overlap_vertical = "off"
-        rc.label_vertical = "off"
-        rc.vertical_for_narrow = False
-        if rc.free_vertical == "vertical":
-            if self.layout.fill_missed is None:
-                self.layout.fill_missed = False
-            self.set_free_horizontal(True)
-
-    def set_match_font(self, on: bool) -> None:
-        """원문 글꼴 따라가기(계열·굵기)를 켜고 끈다. 끄면 한 페이지가 모두 같은 글꼴이 된다.
-        판정(match_style)은 효과음 가려내기에도 쓰여 건드리지 않고 그리기 스위치만 바꾼다."""
-        self.render.match_font = on
 
     def abs(self, p: Path) -> Path:
         """상대 경로를 프로젝트 루트 기준 절대 경로로."""

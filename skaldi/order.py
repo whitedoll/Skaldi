@@ -497,7 +497,7 @@ def pixel_styles(gray: np.ndarray, page: Page, threshold: float = 0.37, page_rat
     """비전 모델 없이 획 굵기만으로 말풍선 안 글자를 인쇄체(gothic)와 손글씨(hand)로 가른다. 기준은 pixel_style_check 와 같다.
 
     효과음 가려내기에 쓰는 값이다. 명조를 못 가리고 손글씨로 보는 일이 비전 모델보다 많아(40쪽에서 45곳),
-    원문 글꼴을 따라 그릴 때(render.match_font)는 classify_styles 를 쓴다."""
+    비전 모델로 순서를 정할 때(llm.order_by: vision)는 classify_styles 를 쓴다."""
     var = [(r, stroke_variation(gray, r.box, r.text_ja)) for r in page.regions if r.kind == "bubble_text"]
     base = [v for r, v in var if v is not None and v < ceiling and len(_SFX_STRIP.sub("", r.text_ja)) > 3]
     limit = max(threshold, min(ceiling, float(np.median(base)) * page_ratio)) if len(base) >= 3 else threshold

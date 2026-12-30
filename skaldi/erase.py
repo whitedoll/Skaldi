@@ -22,8 +22,8 @@ from .order import _SOLID_MARKS, pixel_style_check
 from .page import Page, Region
 from .rows import fill_flat
 from .placement import free_false_bubbles
-from .skew import line_count, rotated_body, rotated_extent, text_angle
-from .textfit import fit_polygon, fit_text, fit_vertical, natural_width, source_font_size
+from .skew import rotated_body, rotated_extent, text_angle
+from .textfit import fit_polygon, fit_text, natural_width, source_font_size
 
 
 def _clip(box: list[int], w: int, h: int, pad: int) -> tuple[int, int, int, int]:
@@ -118,49 +118,33 @@ def glyph_mask(crop: np.ndarray, tbox: tuple[int, int, int, int], diff: int = 40
     return glyph, bg, bg_lum, mixed
 
 
-def _label_writing(r: Region, cfg: Config) -> str:
-    """원문이 세로 한 열인 라벨(세로 제목, 세로 소개 문구)은 번역문도 세로로 그린다.
-    가로로 바꾸면 긴 세로 자리에 짧은 가로줄이 떠 원본 배치와 달라진다(196쪽 제목)."""
-    mode = cfg.render.label_vertical
-    if mode == "off" or r.category != "label" or r.kind != "free_text" or not r.render:
-        return "auto"
-    vertical, lines = line_count(r.box, r.text_ja)
-    if not vertical or lines >= 1.6:
-        return "auto"
-    return "sideways" if mode == "sideways" else "vertical"
+def _free_columns(img: np.ndarray, r: Region, cfg: Config) -> tuple[str, int | None, tuple | None]:
+    """말풍선 밖 긴 세로 글(나레이션·대사)을 가려 (쓰기 방식 hcols, 원문 글자 크기, 색)을 돌려준다. 아니면 auto.
 
+    hcols 는 원문 자리 근처를 조금만 넓혀 가로로 쓴다. 상자를 높이의 0.6 배까지 넓히면 페이지 높이만 한 세로 나레이션
+    (196x1266)은 폭이 760px 이 되어 번역문이 그림을 덮었다(test02 316·319쪽).
 
-def _free_vertical(img: np.ndarray, r: Region, cfg: Config) -> tuple[str, int | None, tuple | None]:
-    """말풍선 밖 세로 글(나레이션·대사)은 번역문도 원문 열 자리에 세로로 쓴다. (쓰기 방식, 원문 글자 크기)
-
-    예전에는 가로쓰기로 바꾸려고 상자를 옆으로 높이의 0.6 배까지 넓혔다. 페이지 높이만 한 세로 나레이션
-    (196x1266)은 폭이 760px 이 되어 번역문이 그림을 덮었다(test02 316·319쪽). 원문 자리에 세로로 쓰면
-    지운 자리 안에 들어가고, 원문 열 폭을 글자 크기로 쓰면 원문과 같은 크기가 된다.
-
-    세 번째 값은 (글자 채움 색, 둘레 색). 두꺼운 흰 외곽선을 두른 글씨는 measure_text_style 이 흰 외곽선을
+    세 번째 값은 (글자 채움 색, 둘레 색, 열 수). 두꺼운 흰 외곽선을 두른 글씨는 measure_text_style 이 흰 외곽선을
     글자 색으로 잡는다(test02: 분홍 글씨가 흰색·외곽선 없음으로 측정됐다). 열 찾기는 흰색이 아닌 조각만
     글자로 보므로 채움 색을 바로 잰다."""
     # 말풍선 글자로 분류됐어도 감싸는 말풍선을 못 찾았으면 그림 위 글자다. 이런 영역은 가로쓰기용으로
     # 옆으로 넓혀져 그림을 덮었다(316쪽 오른쪽 열: 120px 열이 322px 로). 말풍선이 있으면 그 안에 갇히므로
     # 원래대로 둔다 — 글자에 딱 붙은 네모 나레이션 상자(Hayashi 39곳)는 지금처럼 가로쓰기가 깔끔하다
     on_art = r.kind == "free_text" or (r.kind == "bubble_text" and not r.bubble_box)
-    mode = cfg.render.free_vertical
-    if not (mode != "off" and on_art and r.render
+    if not (on_art and r.render
             and r.category in ("dialogue", "narration") and is_vertical_block(r.box)):
         return "auto", None, None
     x1, y1, x2, y2 = r.box
     cols, g = find_columns(img[max(0, y1):y2, max(0, x1):x2])
     if not cols:
         return "auto", None, None
-    # 열이 짧으면 가로로 바꿔도 조금만 넓어지고, 가로쓰기가 더 크고 읽기 쉽다(Sevengar: 열 평균 11자,
-    # 세로로 바꾸니 글자가 작아졌다). 긴 열(test02 평균 25자)만 세로로 쓴다
+    # 열이 짧으면 높이의 0.6 배까지 넓혀도 조금만 넓어지고 글자가 크다(Sevengar: 열 평균 11자). 긴 열만(test02 평균 25자) 따로 다룬다
     # 글자 수는 열 폭으로 잰 글자 크기로 센다. 조각 크기(g)는 보통 검은 글씨에서 획 하나라 작게 잡혀
     # 열이 실제보다 길게 세어진다(흰 외곽선 글씨는 조각이 글자 하나라 차이가 없다)
     size = glyph_size(cols, g)
     if max(c.y2 - c.y1 for c in cols) / size < cfg.render.free_vertical_min_len:
         return "auto", None, None
-    # horizontal: 세로로 쓰지 않고 원문 자리 근처를 조금만 넓혀 가로로 쓴다(hcols). 글자 크기·색은 똑같이 열로 잰다
-    return ("hcols" if mode == "horizontal" else "vcols"), size, (*dominant_colors(cols), len(cols))
+    return "hcols", size, (*dominant_colors(cols), len(cols))
 
 
 def _is_white(c) -> bool:
@@ -882,19 +866,17 @@ class Eraser:
         seg_bubbles = bubble_masks(page.layout, (h, w)) if tmask is not None else []
         for r in page.regions:
             r.angle, r.rot_box = 0.0, None
-            r.writing = _label_writing(r, self.cfg)
-            if r.writing == "auto":
-                r.writing, r.glyph_px, colors = _free_vertical(img, r, self.cfg)
-                if colors:
-                    col_colors[id(r)] = colors
+            r.writing, r.glyph_px, colors = _free_columns(img, r, self.cfg)
+            if colors:
+                col_colors[id(r)] = colors
             if r.render and r.kind == "bubble_text" and r.erase == "lama":
                 # 비치는 말풍선: 획 측정은 흰 외곽선을 글자로 보므로 열로 잰 색을 쓴다
                 x1, y1, x2, y2 = _clip(r.box, w, h, 0)
                 cols, _ = find_columns(img[y1:y2, x1:x2])
                 if cols:
                     see_through[id(r)] = dominant_colors(cols)
-            if r.writing in ("vcols", "hcols"):
-                continue                            # 원문 열 자리에 똑바로 쓴다 (세로 열은 기울기를 재지 않는다)
+            if r.writing == "hcols":
+                continue                            # 똑바로 쓴다 (세로 열은 기울기를 재지 않는다)
             # 기울기는 글줄에서 나온다. 기호를 뺀 글자가 3자 미만이면('ん♡') 글줄이라 할 수 없다
             if (r.render and r.erase != "none" and self.cfg.render.follow_angle
                     and len(re.findall(r"\w", r.text_ja)) >= 3):
@@ -947,11 +929,10 @@ class Eraser:
                 paint_flat(src, img, spot, closed[1])       # 칠한 자리는 spot 에서 빠진다
                 lama_mask = np.maximum(lama_mask, spot)
                 continue
-            # free_halo=lama: 그림 위 글자의 흰 외곽선 띠까지 지운다. 띠를 남기면 원문 모양의 흰 얼룩이 남는다
-            # (가로로 다시 쓰는 긴 세로 글뿐 아니라, 원래 가로쓰기로 옮기던 짧은 세로 글도 마찬가지다)
+            # 그림 위 글자의 흰 외곽선 띠까지 지운다. 띠를 남기면 원문 모양의 흰 얼룩이 남는다
+            # (긴 세로 글뿐 아니라 짧은 세로 글도 마찬가지다)
             halo_m = None
-            if e.free_halo == "lama" and e.lama and r.writing != "vcols" and (
-                    r.kind == "free_text" or r.erase == "lama"):
+            if e.lama and (r.kind == "free_text" or r.erase == "lama"):
                 halo = col_colors[id(r)][1] if id(r) in col_colors else _halo_color(img, r)
                 halo_m = _halo_mask(img, r, halo, e.lama_dilate, check_bg=r.writing != "hcols")
             if halo_m is not None:
@@ -1273,9 +1254,6 @@ class Eraser:
             if not ext:
                 r.angle = 0.0
                 continue
-            if r.writing != "auto":      # 세로 라벨: 세운 글자 덩어리 크기 그대로 (넓히지 않으니 이웃과 안 겹친다)
-                r.rot_box = [round(v, 1) for v in ext]
-                continue
             fit = _rotated_fit(r.target_box, ext[2] + (r.target_box[2] - r.target_box[0]) - (r.box[2] - r.box[0]),
                                ext[3], r.angle)
             if fit is None:
@@ -1429,9 +1407,6 @@ def assign_target_boxes(page: Page, cfg: Config, margin: int = 10) -> None:
             continue
         if r.target_box:                 # 말풍선 넓히기가 이미 정한 것은 그대로 둔다
             fixed.append(list(r.target_box))
-        elif r.writing not in ("auto", "hcols"):   # 세로로 그리는 글은 원문 자리 그대로 (옆으로 넓히지 않는다)
-            r.target_box = [max(0, r.box[0]), max(0, r.box[1]), min(page.width, r.box[2]), min(page.height, r.box[3])]
-            fixed.append(list(r.target_box))
         elif (r.body_box or r.bubble_box) and r.kind == "bubble_text":
             r.target_box = _bubble_inner_box(r, rc.bubble_inner_margin, page.width, page.height)
             fixed.append(list(r.target_box))
@@ -1478,7 +1453,7 @@ def assign_target_boxes(page: Page, cfg: Config, margin: int = 10) -> None:
         r.group = None
     sizer = _make_sizer(page, cfg)
     _avoid_nested(in_bubble, sizer)
-    split_x, links = _stack_overlapping(in_bubble, sizer=sizer)
+    links = _stack_overlapping(in_bubble, sizer=sizer)
     # 탐지기는 합쳐진 구름 말풍선을 갈래마다 따로 잡는다. 말풍선 상자가 맞닿은 영역은 자리를 나누지 않았어도
     # 한 구름이므로 같은 묶음으로 본다(07_05_1 왼쪽 구름의 '자지♥♥ 너무 길어서♥♥' 만 40px 로 따로 놂)
     for i, a in enumerate(in_bubble):
@@ -1486,9 +1461,6 @@ def assign_target_boxes(page: Page, cfg: Config, margin: int = 10) -> None:
             if a.bubble_box and b.bubble_box and a.bubble_box != b.bubble_box and _touch(a.bubble_box, b.bubble_box):
                 links.append((a, b))
     _number_groups(in_bubble, links)
-    if rc.overlap_vertical != "off":
-        # 좌우로 나눈 것뿐 아니라 맞붙은 말풍선 묶음 전체. 나누지 않은 갈래도 좁고 길 수 있다(07_05_1 '흥♥흥♥')
-        _choose_columns([r for r in in_bubble if id(r) in split_x or r.group is not None], page, cfg)
     _separate_leftovers(drawn)
 
 
@@ -1522,17 +1494,14 @@ class _Sizer:
     """번역문을 상자에 넣었을 때의 글자 크기 어림. 렌더러와 같은 기준 크기·최소 크기를 쓰되 글꼴은
     기본 글꼴로 어림한다(겹친 말풍선 둘을 비교하는 용도라 상대값이면 충분하다).
 
-    sizer(r, w, h) 는 가로쓰기 크기(넘치면 절반으로 쳐서 벌점). column(r, w, h) 는 그 자리에 세로쓰기가
-    나은가, best(r, w, h) 는 세로쓰기까지 고려한 크기."""
+    sizer(r, w, h) 가 글자 크기다(넘치면 절반으로 쳐서 벌점)."""
 
-    def __init__(self, page: Page, cfg: Config, gain: float = 1.1, tall: float = 1.3):
+    def __init__(self, page: Page, cfg: Config):
         rc = cfg.render
-        self.mode = rc.overlap_vertical
         self.spacing = rc.line_spacing
         self.base = max(8, int(page.height * rc.font_ratio))
         self.minimum = max(6, int(page.height * rc.min_font_ratio))
         self.font_path = str(cfg.abs(cfg.paths.font))
-        self.gain, self.tall, self.short_len = gain, tall, rc.vertical_short_len
 
     @staticmethod
     def _text(r: Region) -> str:
@@ -1545,34 +1514,6 @@ class _Sizer:
         s, _, overflow = fit_text(text, self.font_path, max(10, w), max(10, h), self.base, self.minimum,
                                   self.spacing, fallback=self.font_path)
         return s // 2 if overflow else s
-
-    def _vertical(self, r: Region, w: int, h: int) -> int | None:
-        """세로쓰기 크기. short 모드는 한 열에 다 들어가는 짧은 글(웃음·외침)만, 못 쓰면 None."""
-        text = self._text(r).replace("...", "…")
-        if not text or self.mode == "off" or h < self.tall * w:
-            return None
-        s, _, overflow = fit_vertical(text, max(10, w), max(10, h), self.base, self.minimum, self.spacing,
-                                      max_cols=1 if self.mode == "short" else None)
-        return None if overflow else s
-
-    def column(self, r: Region, w: int, h: int) -> bool:
-        vs = self._vertical(r, w, h)
-        if vs is None:
-            return False
-        hs = self(r, w, h)
-        # short 모드: 웃음·외침처럼 아주 짧은 글(글자 short_len 자 이하)만, 크기가 같기만 해도 세로 한 열.
-        # 글자 수는 한글·영숫자만 센다. ♥ ~ ! ? 까지 세면 '어떡해애~♥♥♥'(4자)가 8자로 쳐져 세로 후보에서 빠지고,
-        # 좁은 갈래에 가로로 넣다 작아져 07_05_1 왼쪽 구름 전체가 위아래 분할로 되돌아갔다.
-        # 긴 대사를 세로로 세우면 한국어로 읽기 불편하다(08_06_1 '어떡해♥♥ 못 이기겠어어♥♥' 가 두 열 세로로
-        # 그려짐; 12_10_1 '알았으면 대답해!' 를 세우자 옆 대사 자리가 좁아짐). all 모드는 확실히 커질 때 세로.
-        if self.mode == "short":
-            return len(_LETTERS.findall(self._text(r))) <= self.short_len and vs >= hs
-        return vs >= hs * self.gain
-
-    def best(self, r: Region, w: int, h: int) -> int:
-        hs = self(r, w, h)
-        vs = self._vertical(r, w, h) if self.column(r, w, h) else None
-        return max(hs, vs or 0)
 
 
 def _make_sizer(page: Page, cfg: Config) -> _Sizer:
@@ -1671,9 +1612,9 @@ def _avoid_nested(regions: list[Region], sizer=None, gap: int = 8, cover: float 
 
 def _stack_overlapping(regions: list[Region], gap: int = 6, min_h: int = 28, min_w: int = 60,
                        min_ratio: float = 0.12, min_v: float = 0.5, rounds: int = 3,
-                       sizer=None, side_margin: float = 1.1, side_keep: float = 0.85) -> tuple[set[int], list[tuple[Region, Region]]]:
+                       sizer=None, side_margin: float = 1.1, side_keep: float = 0.85) -> list[tuple[Region, Region]]:
     """상자가 겹치는 말풍선 안 글자들이 자리를 나눠 갖게 한다.
-    돌려주는 값: (좌우로 나눈 영역의 id(r) 집합, 자리를 나눈 영역 쌍 목록)
+    돌려주는 값: 자리를 나눈 영역 쌍 목록
 
     원문이 세로쓰기면 한 말풍선 안의 줄마다 다른 영역으로 탐지되곤 한다(구름 말풍선 하나에
     '준짱' / '오랜만이야' / '다시 만나서 기뻐'). 그 영역들은 같은 말풍선을 가리키므로 똑같은
@@ -1684,8 +1625,7 @@ def _stack_overlapping(regions: list[Region], gap: int = 6, min_h: int = 28, min
     한 덩어리씩 옆으로 놓여 있다. 이걸 위아래로 나누면 오른쪽 갈래의 글자가 위에, 왼쪽 갈래의 글자가
     아래에 몰려 원문 자리와 어긋나고 읽는 순서도 꼬인다(08_06_1 쪽 오른쪽 구름). 이때는 두 원문 글자
     사이에서 좌우로 나눠 각자 자기 갈래에 남긴다. 단, 좁은 갈래에 긴 문장이 들어가 글자가 확실히
-    작아지면(위아래 분할이 side_margin 배 이상 크고 좌우 글자가 기준 크기의 side_keep 배 미만) 위아래로 나눈다. 좁고 길어진 자리에 짧은 웃음·외침이 들면
-    세로쓰기가 더 크게 들어가므로 _choose_columns 가 세로쓰기를 고른다.
+    작아지면(위아래 분할이 side_margin 배 이상 크고 좌우 글자가 기준 크기의 side_keep 배 미만) 위아래로 나눈다.
 
     위아래로 나누는 위치는 겹친 구간 안에서 두 번역문의 글자 크기가 최대한 같아지는 곳이다(sizer).
     나누는 것은 '겹치는 구간'뿐이다. 그룹 전체 높이를 균등 분할하면 원래 겹치지도 않던 부분까지
@@ -1694,7 +1634,6 @@ def _stack_overlapping(regions: list[Region], gap: int = 6, min_h: int = 28, min
     def key(r: Region) -> tuple:
         return (r.order if r.order is not None else 10_000, r.id)
 
-    split_x: set[int] = set()
     links: list[tuple[Region, Region]] = []
     for _ in range(rounds):
         moved = False
@@ -1722,7 +1661,6 @@ def _stack_overlapping(regions: list[Region], gap: int = 6, min_h: int = 28, min
                     side = _side_cut(a, b, gap, min_w) if _side_by_side(a, b) else None
                     if side:
                         a.target_box, b.target_box = side[id(a)], side[id(b)]
-                        split_x.update((id(a), id(b)))
                         moved = True
                     continue
                 acy, bcy = (ay1 + ay2) / 2, (by1 + by2) / 2
@@ -1748,13 +1686,12 @@ def _stack_overlapping(regions: list[Region], gap: int = 6, min_h: int = 28, min
                 # 91px 띠로, 왼쪽 글이 가운데로 감). 비율만으로는 04_02_1(1.11, 좌우가 나음)과 08_06_1 왼쪽
                 # 구름(1.14, 좌우면 28px 로 작아져 위아래가 나음)을 못 가르고, 좌우 크기가 기준의 88% 대 70% 로 갈린다.
                 if side and sizer is not None and stack is not None:
-                    s_side = _smaller(side, (a, b), sizer.best)
+                    s_side = _smaller(side, (a, b), sizer)
                     s_stack = _smaller(stack, (a, b), sizer)
                     if s_stack >= side_margin * s_side and s_side < side_keep * sizer.base:
                         side = None
                 if side:
                     a.target_box, b.target_box = side[id(a)], side[id(b)]
-                    split_x.update((id(a), id(b)))
                 elif stack:
                     up.target_box, dn.target_box = stack[id(up)], stack[id(dn)]
                 else:
@@ -1764,7 +1701,7 @@ def _stack_overlapping(regions: list[Region], gap: int = 6, min_h: int = 28, min
                 moved = True
         if not moved:
             break
-    return split_x, links
+    return links
 
 
 def _touch(p: list[int], q: list[int]) -> bool:
@@ -1788,19 +1725,6 @@ def _number_groups(regions: list[Region], links: list[tuple[Region, Region]]) ->
     for r in regions:
         if any(r is a or r is b for a, b in links):
             r.group = roots.setdefault(find(id(r)), len(roots))
-
-
-def _choose_columns(regions: list[Region], page: Page, cfg: Config) -> None:
-    """맞붙은 말풍선 갈래처럼 좁고 긴 자리에서 세로쓰기(writing='vcols')가 나은 영역을 고른다.
-
-    원문은 세로쓰기라 갈래마다 좁고 긴 자리를 차지한다. 거기에 짧은 웃음·외침('아하하하 ㅋ')을 가로로
-    넣으면 한 줄이 자리 폭을 넘어 글자가 작아지거나 잘게 쪼개진다. 세로 한 열이면 원문 모양 그대로 들어간다.
-    판정 기준은 _stack_overlapping 이 나눌 방향을 고를 때 쓴 것과 같다(_Sizer.column)."""
-    sizer = _make_sizer(page, cfg)
-    for r in regions:
-        x1, y1, x2, y2 = r.target_box            # type: ignore[misc]
-        if sizer.column(r, x2 - x1, y2 - y1):
-            r.writing = "vcols"
 
 
 def _in_bubble(r: Region) -> bool:
@@ -2042,7 +1966,7 @@ def assign_polygons(page: Page, cfg: Config, gray: np.ndarray) -> None:
     """겹친 말풍선 묶음마다 네모 배치와 폴리곤 배치 중 나은 것을 고른다. 폴리곤을 고르면 r.poly 에 다각형을 둔다.
 
     render.overlap_layout: auto(묶음에서 가장 작은 글자가 폴리곤 쪽이 더 크면 폴리곤, 같으면 네모) | rect | poly.
-    세로 한 열(vcols) 영역은 네모 그대로다. 실측(8쪽 16묶음): 가시형·한쪽이 불룩한 말풍선은 폴리곤이 크게
+    실측(8쪽 16묶음): 가시형·한쪽이 불룩한 말풍선은 폴리곤이 크게
     낫고(02_00_1 31→40px), 원문 세로 열을 따라 가는 띠로 나뉘는 구름에 긴 가로 글을 넣는 경우는 네모가
     낫다(08_06_1 왼쪽 구름: 네모 32px, 폴리곤 25px)."""
     rc = cfg.render

@@ -17,29 +17,10 @@ from ..normalize import normalize_ko
 from ..page import Page, Region
 from ..placement import LINE, _bare, _spoken, place
 from ..rows import lay_out, widest
-from ..textfit import (FONT_SCALE, HALF_CELL_PUNCT, column_steps, fit_polygon, fit_text, fit_vertical, font, has_glyph,
+from ..textfit import (FONT_SCALE, fit_polygon, fit_text, font,
                        run_size, source_font_size, split_runs, split_variation, text_width, unsupported)
 
 # 세로쓰기에서 가로 모양 그대로 쓰면 어색한 문장부호: 세로 전용 자형(CJK 호환 형태)으로 바꾼다
-VERTICAL_FORMS = {
-    "…": "︙", "‥": "︰", "、": "︑", "。": "︒", "，": "︐", "：": "︓", "；": "︔",
-    "「": "﹁", "」": "﹂", "『": "﹃", "』": "﹄", "（": "︵", "）": "︶", "(": "︵", ")": "︶",
-    "【": "︻", "】": "︼", "〔": "︹", "〕": "︺", "〈": "︿", "〉": "﹀", "《": "︽", "》": "︾",
-    "｛": "︷", "｝": "︸", "—": "︱", "–": "︲",
-}
-# 세로 자형이 따로 없는 길게 늘이는 기호: 글자를 90° 돌려 세운다
-VERTICAL_ROTATE = set("ー〜～~-－―")
-
-
-def _fit_one_line(text: str, font_path: str, box_w: int, box_h: int, base: int, minimum: int,
-                  fallback: str | None) -> tuple[int, list[str], bool]:
-    """한 줄로 넣을 수 있는 가장 큰 크기 (옆으로 돌려 세우는 라벨용). 돌려주는 값: (크기, [줄], overflow)"""
-    size = max(minimum, base)
-    while size > minimum and (text_width(text, font_path, size, fallback) > box_w or size > box_h):
-        size -= max(1, size // 24)
-    ok = text_width(text, font_path, size, fallback) <= box_w and size <= box_h
-    return size, [text], not ok
-
 
 class PillowRenderer:
     name = "pillow"
@@ -54,20 +35,10 @@ class PillowRenderer:
         self.fallback_path = str(cfg.abs(Path(fb_base))) + (f"#{fb_var}" if fb_var else "")
 
     def pick_font(self, r: Region) -> tuple[str, float]:
-        """영역의 글꼴 계열·굵기에 맞는 폰트 경로와 크기 보정 배율."""
+        """영역의 폰트 경로와 크기 보정 배율. 말풍선 안 손글씨 대사만 손글씨 글꼴이고 나머지는 모두 기본 고딕이다."""
         rc = self.cfg.render
-        # 계열 판정(match_style)은 꺼도 굵기는 픽셀에서 잰 값이라 믿을 만하므로 항상 반영한다.
-        follow = rc.match_font and rc.match_style
-        key = r.style if (follow and r.style in ("gothic", "mincho", "hand")) else "gothic"
-        if rc.hand_dialogue and r.handwritten and r.kind == "bubble_text":
-            key = "hand"
-        if r.weight == "bold" and rc.match_font and rc.match_weight:
-            key_b = key + "_bold"
-            path = rc.fonts.get(key_b) or rc.fonts.get(key)
-            scale = rc.font_scale.get(key_b, rc.font_scale.get(key, 1.0))
-        else:
-            path = rc.fonts.get(key)
-            scale = rc.font_scale.get(key, 1.0)
+        key = "hand" if rc.hand_dialogue and r.handwritten and r.kind == "bubble_text" else "gothic"
+        path, scale = rc.fonts.get(key), rc.font_scale.get(key, 1.0)
         if not path:
             return self.font_path, 1.0
         base, var = split_variation(path)
@@ -174,7 +145,7 @@ class PillowRenderer:
         fills = []
         for p in placed:
             m = blank.copy()
-            self._glyph_masks(None, m, p.x - x0, p.y - y0, p.text, plain, p.size, 0, 0)
+            self._glyph_masks(None, m, p.x - x0, p.y - y0, p.text, plain, p.size, 0)
             fills.append((m, p.rgb))
         # 글꼴의 외곽선 기능은 이렇게 두꺼우면 'ㅇ' 속에 구멍을 남긴다. 글자에서 잰 거리로 띠를 만든다
         ink = np.max([np.asarray(m) for m, _ in fills], axis=0)
@@ -188,7 +159,7 @@ class PillowRenderer:
             fill = tuple(r.color_fix or (rgb if rc.match_color else (0, 0, 0)))
             img.paste(fill, (x0, y0), m)
         r.placed = [[x0, y0, x0 + W, y0 + H]]
-        r.font_size, r.src_font_size, r.overflow, r.vertical = int(med), int(r.says[0].glyph), False, False
+        r.font_size, r.src_font_size, r.overflow = int(med), int(r.says[0].glyph), False
         return True
 
     def _draw_free(self, img: Image.Image, clean: Image.Image, original: Image.Image, page: Page,
@@ -198,10 +169,10 @@ class PillowRenderer:
         free = [r for r in todo if r.kind == "free_text"
                 and (r.category in ("dialogue", "narration") or r.dashed or r.category == "label" and is_vertical_block(r.box)
                      and r.w() > 0.035 * page.width and len(r.text_ja) >= 16)
-                and r.writing in ("auto", "hcols") and not (r.angle and r.rot_box)]
+                and not (r.angle and r.rot_box)]
         rc = self.cfg.render
         # 글꼴이 다르면 폭도 다르므로 글꼴마다 재야 하지만, 자리는 한 번에 정해야 서로 비킨다. 폭은 기본 글꼴로 재고
-        # match_font 로 글꼴이 달라진 글은 예전 방식으로 둔다
+        # 글꼴이 다른 글은 예전 방식으로 둔다
         plain = self.pick_font(Region(id=-1, kind="free_text", box=[0, 0, 1, 1]))[0]
         free = [r for r in free if self.pick_font(r)[0] == plain]
         if not free:
@@ -227,7 +198,7 @@ class PillowRenderer:
             for i, line in enumerate(p.lines):
                 lw = text_width(line, plain, S, self.fallback_path)
                 self._glyph_masks(stroke_m, fill_m, (W * ss - lw) / 2, (pad + i * int(p.size * LINE)) * ss, line,
-                                  plain, S, ow * ss, 0)
+                                  plain, S, ow * ss)
             if ss > 1:
                 stroke_m = stroke_m.resize((W, H), Image.LANCZOS) if stroke_m is not None else None
                 fill_m = fill_m.resize((W, H), Image.LANCZOS)
@@ -235,7 +206,7 @@ class PillowRenderer:
                 img.paste(stroke, (x1 - pad, y1 - pad), stroke_m)
             img.paste(fill, (x1 - pad, y1 - pad), fill_m)
             r.placed = (r.placed or []) + [[x1, y1, x2, y2]]
-            r.font_size, r.src_font_size, r.overflow, r.vertical = p.size, int(p.glyph), False, False
+            r.font_size, r.src_font_size, r.overflow = p.size, int(p.glyph), False
         done = {id(p.region) for p in pieces}
         return [r for r in todo if id(r) not in done]
 
@@ -248,7 +219,7 @@ class PillowRenderer:
         원문은 같은 크기인데 번역문은 글 양에 따라 제각각이 된다(test02 319쪽: 긴 나레이션은 작게, 짧은
         대사는 크게). 묶음 안에서 가장 작게 들어가는 크기를 모두의 상한으로 한다. 다만 원문 크기의
         free_group_floor 배 밑으로는 끌어내리지 않는다 — 한 곳이 유난히 좁다고 전부 작아지면 안 된다."""
-        items = sorted((r for r in todo if r.writing in ("vcols", "hcols") and r.glyph_px and r.group is None),
+        items = sorted((r for r in todo if r.writing == "hcols" and r.glyph_px and r.group is None),
                        key=lambda r: r.glyph_px)
         clusters: list[list[Region]] = []
         for r in items:
@@ -388,24 +359,20 @@ class PillowRenderer:
         return {g: max(c, int(floors.get(g, base) * gf)) for g, c in caps.items()}
 
     def _glyph_masks(self, stroke_m: Image.Image | None, fill_m: Image.Image, x: float, y: float,
-                     text: str, font_path: str, size: int, outline_w: int, bold_w: int) -> float:
+                     text: str, font_path: str, size: int, outline_w: int) -> float:
         """한 줄(또는 한 글자)을 외곽선 마스크와 글자 마스크에 그리고 다음 x 를 돌려준다.
 
         색을 바로 칠하지 않고 모양만 그려 두면 통째로 돌리거나(기운 글자) 크게 그려 줄일 수(작은 글자)
         있다. 합성은 외곽선 색 → 글자 색 순서라 예전의 draw.text(stroke_width=…) 와 결과가 같다.
-        폰트에 없는 글자(♥ 등)는 대체 폰트로 이어 그리고, 진짜 굵은 자형이 없는 폰트는 같은 색 테두리로
-        두껍게 만든다."""
+        폰트에 없는 글자(♥ 등)는 대체 폰트로 이어 그린다."""
         ds = ImageDraw.Draw(stroke_m) if stroke_m is not None else None
         df = ImageDraw.Draw(fill_m)
         for chunk, path in split_runs(text, font_path, self.fallback_path):
             rs = run_size(path, font_path, size)
             f, cy = font(path, rs), y + (size - rs) / 2         # 작게 그리는 대체 글자는 줄 가운데에
             if ds is not None and outline_w:
-                ds.text((x, cy), chunk, font=f, fill=255, stroke_width=outline_w + bold_w, stroke_fill=255)
-            if bold_w:
-                df.text((x, cy), chunk, font=f, fill=255, stroke_width=bold_w, stroke_fill=255)
-            else:
-                df.text((x, cy), chunk, font=f, fill=255)
+                ds.text((x, cy), chunk, font=f, fill=255, stroke_width=outline_w, stroke_fill=255)
+            df.text((x, cy), chunk, font=f, fill=255)
             x += df.textlength(chunk, font=f)
         return x
 
@@ -425,8 +392,6 @@ class PillowRenderer:
         on_art = r.kind == "free_text" or r.text_color == "outline"
         ratio = rc.stroke_ratio if on_art else rc.bubble_stroke_ratio
         font_path, fscale = self.pick_font(r)
-        fake_bold = (rc.match_font and rc.match_weight and rc.match_style and r.weight == "bold"
-                     and r.style in set(rc.fake_bold_styles))
         base = self._base_for(r, base)
         base, minimum = max(6, int(base * fscale)), max(6, int(minimum * fscale))
         # 원문 글자 크기에서 너무 작아지지 않게 한다. 자리가 좁아 안 들어가면 더 줄이기 전에 단어 중간에서도
@@ -441,77 +406,31 @@ class PillowRenderer:
         if cap:                                     # 같은 묶음(겹친 말풍선)의 글자 크기를 맞춘다
             base = max(minimum, min(base, cap))
         if r.poly and r.writing == "auto" and self._draw_poly(img, r, font_path, base, minimum, ratio,
-                                                              fake_bold, fill, stroke_fill):
+                                                              fill, stroke_fill):
             return
 
-        writing = r.writing
-        if not rc.vertical_text and writing in ("vertical", "sideways") or (
-                not rc.vertical_text and writing == "vcols" and r.kind == "bubble_text"):
-            writing = "auto"                        # 세로쓰기를 막았으면 예전 JSON 의 세로 표시도 가로로 그린다
-        # 원문이 세로 한 열인 라벨(writing): 세로 제목은 원래 크게 쓰므로 기준 크기 대신 자리 폭을 상한으로
-        label_col = writing in ("vertical", "sideways")
-        if label_col:
-            base = max(base, int(min(box_w, box_h) * 0.8))
-        if writing == "sideways":                   # 가로 한 줄을 시계 방향으로 90° 돌린다: 세운 상자에서 맞춘다
-            box_w, box_h = box_h, box_w
-            angle -= 90.0
-        vertical = writing in ("vertical", "vcols") or (
-            writing == "auto" and rc.vertical_for_narrow and box_h / box_w >= rc.narrow_ratio)
-        if vertical:                                # 한 글자씩 세로로 (라벨은 원문처럼 한 열)
-            text = r.text_ko.replace("...", "…").replace("..", "‥")
-            size, cols, overflow = fit_vertical(text, box_w, box_h, base, minimum, rc.line_spacing,
-                                                max_cols=1 if label_col else None)
-        elif writing == "sideways":                 # 원문처럼 한 줄로
-            size, lines, overflow = _fit_one_line(r.text_ko, font_path, box_w, box_h, base, minimum,
-                                                  self.fallback_path)
-        else:
-            size, lines, overflow = fit_text(r.text_ko, font_path, box_w, box_h, base, minimum,
-                                             rc.line_spacing, fallback=self.fallback_path,
-                                             word_minimum=word_min)
-        r.font_size, r.overflow, r.vertical = size, overflow, vertical
+        size, lines, overflow = fit_text(r.text_ko, font_path, box_w, box_h, base, minimum,
+                                         rc.line_spacing, fallback=self.fallback_path, word_minimum=word_min)
+        r.font_size, r.overflow = size, overflow
         outline_w = max(1, round(size * ratio)) if ratio > 0 else 0
-        bold_w = max(1, round(size * rc.fake_bold_ratio)) if fake_bold else 0
 
         # 작은 글자는 크게 그려 줄이고(계단 현상), 돌릴 글자도 크게 그려 돌린 뒤 줄인다(회전 보간 번짐)
         ss = 3 if size < rc.supersample_below else (2 if angle else 1)
         S = size * ss
-        ow, bw_ = outline_w * ss, bold_w * ss
-        edge = (outline_w + bold_w + 2) * ss        # 외곽선이 상자 밖으로 번지는 여유
-        if vertical:
-            step = int(size * rc.line_spacing) * ss
-            col_w = size * 1.08 * ss
-            text_w = col_w * len(cols)
-            text_h = step * max(column_steps(c) for c in cols)
-        else:
-            line_h = int(size * rc.line_spacing) * ss
-            widths = [text_width(l, font_path, S, self.fallback_path) for l in lines]
-            text_w = max(widths)
-            text_h = line_h * len(lines) + S         # 마지막 줄의 아래 획 여유
+        ow = outline_w * ss
+        edge = (outline_w + 2) * ss        # 외곽선이 상자 밖으로 번지는 여유
+        line_h = int(size * rc.line_spacing) * ss
+        widths = [text_width(l, font_path, S, self.fallback_path) for l in lines]
+        text_w = max(widths)
+        text_h = line_h * len(lines) + S             # 마지막 줄의 아래 획 여유
         W = int(max(box_w * ss, text_w) + 2 * edge)
         H = int(max(box_h * ss, text_h) + 2 * edge)
         stroke_m = Image.new("L", (W, H), 0) if outline_w else None
         fill_m = Image.new("L", (W, H), 0)
         mx, my = W / 2, H / 2                       # 마스크 중심 = 페이지의 (cx, cy)
-        if vertical:
-            right = mx + text_w / 2
-            for ci, col in enumerate(cols):
-                ccx = right - col_w * (ci + 0.5)
-                y = my - step * column_steps(col) / 2
-                for ch in col:
-                    if ch == " ":                   # 띄어쓰기는 반 칸 틈
-                        y += step * 0.5
-                        continue
-                    if ch in HALF_CELL_PUNCT:       # 마침표·쉼표: 반 칸, 앞 글자의 오른쪽 아래에 붙인다
-                        self._vertical_glyph(stroke_m, fill_m, ccx + S * 0.3, y - step * 0.45, ch,
-                                             font_path, S, ow, bw_)
-                        y += step * 0.5
-                        continue
-                    self._vertical_glyph(stroke_m, fill_m, ccx, y, ch, font_path, S, ow, bw_)
-                    y += step
-        else:
-            top = my - line_h * len(lines) / 2
-            for i, (line, lw) in enumerate(zip(lines, widths)):
-                self._glyph_masks(stroke_m, fill_m, mx - lw / 2, top + i * line_h, line, font_path, S, ow, bw_)
+        top = my - line_h * len(lines) / 2
+        for i, (line, lw) in enumerate(zip(lines, widths)):
+            self._glyph_masks(stroke_m, fill_m, mx - lw / 2, top + i * line_h, line, font_path, S, ow)
 
         masks = [m for m in (stroke_m, fill_m) if m is not None]
         if angle:
@@ -525,7 +444,7 @@ class PillowRenderer:
         img.paste(fill, (px, py), masks[-1])
 
     def _draw_poly(self, img: Image.Image, r: Region, font_path: str, base: int, minimum: int, ratio: float,
-                   fake_bold: bool, fill: tuple, stroke_fill: tuple) -> bool:
+                   fill: tuple, stroke_fill: tuple) -> bool:
         """겹친 말풍선에서 폴리곤 배치를 고른 영역: 줄마다 그 높이의 실제 폭을 써서 그린다. 못 맞추면 False
         (호출부가 네모 배치로 그린다)."""
         rc = self.cfg.render
@@ -534,18 +453,17 @@ class PillowRenderer:
         if f is None:
             return False
         size, lines = f
-        r.font_size, r.overflow, r.vertical = size, False, False
+        r.font_size, r.overflow = size, False
         outline_w = max(1, round(size * ratio)) if ratio > 0 else 0
-        bold_w = max(1, round(size * rc.fake_bold_ratio)) if fake_bold else 0
         ss = 3 if size < rc.supersample_below else 1
-        S, ow, bw_ = size * ss, outline_w * ss, bold_w * ss
-        edge = (outline_w + bold_w + 2) * ss
+        S, ow = size * ss, outline_w * ss
+        edge = (outline_w + 2) * ss
         H, W = m.shape
         stroke_m = Image.new("L", (W * ss + 2 * edge, H * ss + 2 * edge + S), 0) if outline_w else None
         fill_m = Image.new("L", (W * ss + 2 * edge, H * ss + 2 * edge + S), 0)
         for text, cx, y in lines:
             w = text_width(text, font_path, S, self.fallback_path)
-            self._glyph_masks(stroke_m, fill_m, cx * ss + edge - w / 2, y * ss + edge, text, font_path, S, ow, bw_)
+            self._glyph_masks(stroke_m, fill_m, cx * ss + edge - w / 2, y * ss + edge, text, font_path, S, ow)
         masks = [mk for mk in (stroke_m, fill_m) if mk is not None]
         if ss > 1:
             masks = [mk.resize((max(1, round(mk.width / ss)), max(1, round(mk.height / ss))), Image.LANCZOS)
@@ -555,27 +473,3 @@ class PillowRenderer:
             img.paste(stroke_fill, (px, py), masks[0])
         img.paste(fill, (px, py), masks[-1])
         return True
-
-    def _vertical_glyph(self, stroke_m: Image.Image | None, fill_m: Image.Image, ccx: float, y: float,
-                        ch: str, font_path: str, size: int, ow: int, bw_: int) -> None:
-        """세로쓰기 한 글자. 문장부호는 세로 자형으로 바꾸고, 자형이 없으면 가로 글자를 90° 돌린다."""
-        form = VERTICAL_FORMS.get(ch)
-        if form and (has_glyph(font_path, form) or has_glyph(self.fallback_path, form)):
-            ch, turn = form, False
-        else:
-            turn = ch in VERTICAL_ROTATE or form is not None
-        if not turn:
-            tw = text_width(ch, font_path, size, self.fallback_path)
-            self._glyph_masks(stroke_m, fill_m, ccx - tw / 2, y, ch, font_path, size, ow, bw_)
-            return
-        # 한 글자짜리 작은 마스크에 그려 시계 방향으로 90° 돌린 뒤 제자리에 붙인다
-        pad = ow + bw_ + 2
-        side = int(size * 1.4) + 2 * pad
-        gs = Image.new("L", (side, side), 0) if stroke_m is not None else None
-        gf = Image.new("L", (side, side), 0)
-        tw = text_width(ch, font_path, size, self.fallback_path)
-        self._glyph_masks(gs, gf, side / 2 - tw / 2, pad, ch, font_path, size, ow, bw_)
-        ox, oy = round(ccx - side / 2), round(y - pad)
-        for src, dst in ((gs, stroke_m), (gf, fill_m)):
-            if src is not None and dst is not None:
-                dst.paste(255, (ox, oy), src.transpose(Image.ROTATE_270))

@@ -31,8 +31,8 @@
 - **글자 크기 맞추기**: `render.bubble_group_floor`(말풍선 대사), `render.free_group_floor`(말풍선 밖 세로 글), `render.group_floor`(겹친 말풍선 묶음).
 - **원문 크기 따라가기**: `render.match_size`, `render.src_font_scale`(0.79).
 - **말풍선 밖 글 자리 옮기기**: `render.free_place`(config.yaml 에서 켬), `render.free_grow`(1.2). 원문 상자에 가두지 않고 같은 칸의 덜 복잡한 그림 위에 가로 덩어리로 놓는다.
-- **세로쓰기 선택**: `render.free_vertical`, `free_vertical_min_len`, `overlap_vertical`, `vertical_short_len`, `overlap_layout`.
-- **글꼴 매핑·보정**: `render.fonts`(계열_굵기별 파일), `render.font_scale`(손글씨 1.42배), `fake_bold_styles`.
+- **긴 세로 글·겹친 말풍선**: `free_vertical_min_len`, `free_line_chars`, `overlap_layout`. 번역문은 모두 가로로 쓴다.
+- **글꼴 매핑·보정**: `render.fonts`(고딕·손글씨·대체 파일), `render.font_scale`(손글씨 1.42배).
 - **GUI 내보내기 탭**과 진행 막대(옛 README에도 일부 있으나 흩어져 있었다).
 
 ## 4. CLI 옵션 중 설명이 없던 것
@@ -44,7 +44,7 @@
 
 옛 README는 `overflow`, `refused`, `render`, `category`, `text_color`, `vertical` 만 설명한다. 지금 JSON에는 이런 것들이 더 있다.
 
-`needs_review`(원본 유지 후 검토), `notes`(왜 그렇게 판정했는지), `style`·`weight`·`weight_ratio`(글꼴 계열·굵기), `body_box`(말풍선 안쪽 사각형), `target_box`·`rot_box`·`poly`(글자 자리), `group`(겹친 말풍선 묶음), `writing`(가로/세로), `cols`(세로 열 상자), `glyph_px`·`src_font_size`(원문 글자 크기), `split_from`(색으로 나눈 조각), `ocr_conf`·`ocr_backend`.
+`needs_review`(원본 유지 후 검토), `notes`(왜 그렇게 판정했는지), `style`·`weight`·`weight_ratio`(글꼴 계열·굵기), `body_box`(말풍선 안쪽 사각형), `target_box`·`rot_box`·`poly`(글자 자리), `group`(겹친 말풍선 묶음), `writing`(긴 세로 글이면 `hcols`), `cols`(세로 열 상자), `glyph_px`·`src_font_size`(원문 글자 크기), `split_from`(색으로 나눈 조각), `ocr_conf`·`ocr_backend`.
 
 ## 6. 문서 구조 변경
 
