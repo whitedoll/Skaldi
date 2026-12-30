@@ -581,18 +581,20 @@ class Pipeline:
         outputs: list[tuple[str, Image.Image]] = [("original", image)]
         for name in renderers:
             emit("stage", name=f"렌더링({name})")
+            base = None
+            if name == "pillow" and page.lettering:
+                from .lettering import apply_cached, erase_cached
+
+                base = erase_cached(self.cfg, self.eraser, image, clean, page)    # 손글씨 원문은 번역문을 쓰기 전에 지운다
             try:
-                out = self.renderer(name).render(clean, image, page)
+                out = self.renderer(name).render(clean if base is None else base, image, page)
+                if base is not None:            # 손글씨 식자(검수 때 그려 둔 SVG)를 얹는다. 깨진 SVG 면 원문을 남긴다
+                    lettered = apply_cached(self.cfg, out, page)
+                    out = lettered if lettered is not None else self.renderer(name).render(clean, image, page)
             except Exception as e:  # noqa: BLE001
                 page.warnings.append(f"렌더러 {name} 실패: {e}")
                 console.print(f"  [red]렌더러 {name} 실패: {e}[/red]")
                 continue
-            if name == "pillow" and page.lettering:
-                from .lettering import apply_cached
-
-                lettered = apply_cached(self.cfg, self.eraser, image, out, page)
-                if lettered is not None:
-                    out = lettered          # 손글씨 식자(검수 때 Claude 가 그려 둔 SVG)를 얹는다
             path = self.render_path(src, name)
             save_image(out, path, self.cfg.render.jpeg_quality)
             results[name] = path
@@ -1329,7 +1331,12 @@ class Pipeline:
             if not rendered.exists():
                 continue
             original = Image.open(src).convert("RGB")
-            erased = LT.erase(self.cfg, self.eraser, original, Image.open(rendered).convert("RGB"), page, rs)
+            cpath = self.clean_path(src)
+            if name == "pillow" and cpath.exists():     # 번역문을 쓰기 전에 지운다(LT.erase_cached 와 같은 까닭)
+                bare = LT.erase(self.cfg, self.eraser, original, Image.open(cpath).convert("RGB"), page, rs)
+                erased = self.renderer(name).render(bare, original, page.model_copy(deep=True))
+            else:
+                erased = LT.erase(self.cfg, self.eraser, original, Image.open(rendered).convert("RGB"), page, rs)
             jobs.append((src, page, rs, original, erased))
         if not jobs:
             return

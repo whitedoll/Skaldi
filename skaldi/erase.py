@@ -210,14 +210,60 @@ def _halo_mask(img: np.ndarray, r: Region, halo, dilate: int, check_bg: bool = T
     # 가로로 다시 쓰는 긴 세로 글(check_bg=False)은 예외다. 띠를 남기면(_fill_in_halo) 화이트보드 같은 밝은 바탕
     # 위에 세로 열 모양 흰 얼룩이 그대로 남는다(test 011·012쪽)
     outer = (dist > reach + 4) & (dist <= reach + 12)
-    if check_bg and (not outer.any() or float(np.median(lum[outer])) > 190):
-        return None
-    m = (glyph | ((lum > 200) & (dist <= reach))).astype(np.uint8) * 255
+    pale = lum > 200
+    if check_bg:
+        if not outer.any():
+            return None
+        if float(np.median(lum[outer])) > 190:
+            # 바탕이 밝아도 희지는 않으면(옅은 하늘색 그라데이션) 글자에 바짝 붙은 흰 띠는 외곽선이다. 남기면 LaMa 가 그 흰색을
+            # 번지게 해 큰 얼룩이 되고, 번역문이 얼룩을 피해 밀려났다(Takeda SS 081쪽). 흰 픽셀만 지워 밝은 바탕은 둔다
+            low = crop.min(2)
+            inner = (dist > 1.5) & (dist <= 4)
+            if float((low[inner] >= 235).mean()) < 0.9 or float((low[outer] >= 235).mean()) > 0.35:
+                return None
+            pale = low >= 225
+    m = (glyph | (pale & (dist <= reach))).astype(np.uint8) * 255
     m = cv2.morphologyEx(m, cv2.MORPH_CLOSE, np.ones((5, 5), np.uint8))
     k = max(3, dilate // 2)
     m = cv2.dilate(m, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (2 * k + 1, 2 * k + 1)))
     out = np.zeros((h, w), np.uint8)
     out[y1:y2, x1:x2] = m
+    return out
+
+
+def _outline_limit(img: np.ndarray, r: Region, tmask: np.ndarray, reach: float = 0.5) -> np.ndarray | None:
+    """글자와 그 흰 외곽선까지만 담은 자리(페이지 크기 bool). 외곽선 폭을 잴 수 없으면 None.
+
+    지우기 마스크는 글자 크기의 0.45 배 안에 있는 밝은 픽셀을 모두 외곽선으로 봐서, 망점·밝은 그림 위에서는 글자 둘레가
+    덩어리째 지워지고 메운 자리가 뭉개졌다(nashio 3권 10·17쪽). 글자에서 1px 씩 멀어지며 흰 픽셀의 비율이 뚝
+    떨어지는 곳을 외곽선의 끝으로 본다. 끝이 안 보이면(바탕도 희다) 외곽선이 아니므로 재지 않는다."""
+    h, w = img.shape[:2]
+    char = float(r.glyph_px or source_font_size(r.text_ja, r.w(), r.h()) or min(r.w(), r.h()))
+    far = max(6, int(reach * char))
+    x1, y1, x2, y2 = _clip(r.box, w, h, far + 12)
+    c = np.s_[y1:y2, x1:x2]
+    own = np.zeros((y2 - y1, x2 - x1), bool)
+    own[max(0, r.box[1] - y1 - 4):r.box[3] - y1 + 4, max(0, r.box[0] - x1 - 4):r.box[2] - x1 + 4] = True
+    seed = (tmask[c] > 0) & own
+    if seed.sum() < 30:
+        return None
+    dist = cv2.distanceTransform((~seed).astype(np.uint8), cv2.DIST_L2, 5)
+    white = img[c].min(2) >= 225
+    share = []
+    for d in range(1, far + 1):
+        ring = (dist > d - 1) & (dist <= d)
+        share.append(float(white[ring].mean()) if ring.any() else 0.0)
+    peak = int(np.argmax(share))
+    if share[peak] < 0.6:
+        return None
+    end = next((d for d in range(peak, far) if share[d] < 0.6 * share[peak]), None)
+    if end is None:
+        return None
+    # 분할 모델이 놓친 획·기호(♡, 후리가나)와 그 외곽선도 넣는다
+    seed |= ink_glyph_mask(img[c], (r.box[0] - x1, r.box[1] - y1, r.box[2] - x1, r.box[3] - y1))
+    near = cv2.distanceTransform((~seed).astype(np.uint8), cv2.DIST_L2, 5) <= end + max(4, 0.08 * char)
+    out = np.zeros((h, w), bool)
+    out[c] = near
     return out
 
 
@@ -935,7 +981,12 @@ class Eraser:
             if e.lama and (r.kind == "free_text" or r.erase == "lama"):
                 halo = col_colors[id(r)][1] if id(r) in col_colors else _halo_color(img, r)
                 halo_m = _halo_mask(img, r, halo, e.lama_dilate, check_bg=r.writing != "hcols")
+            tight = None
+            if e.lama and tmask is not None and r.kind == "free_text":
+                tight = _outline_limit(src, r, tmask)
             if halo_m is not None:
+                if tight is not None:
+                    halo_m = halo_m * tight
                 lama_mask = np.maximum(lama_mask, halo_m)
             if halo_m is not None and r.writing == "hcols":
                 pass                                # 열로 찾은 글자 + 외곽선이 전부다
@@ -955,6 +1006,8 @@ class Eraser:
                     cut = limit_to_text(art, tmask[y1:y2, x1:x2], tb, _halo_px(r) + e.lama_dilate,
                                         g, float(np.median(g[ring])) if ring.any() else None)
                     art = cut if cut is not None else art
+                if tight is not None:
+                    art = art * tight[y1:y2, x1:x2]
                 lama_mask[y1:y2, x1:x2] = np.maximum(lama_mask[y1:y2, x1:x2], art)
 
         page_weight_check(page, self.cfg.render.bold_stroke_ratio)

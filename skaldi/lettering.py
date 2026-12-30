@@ -233,7 +233,7 @@ def closed_inside(image: np.ndarray, r: Region, layout: list[dict] | None) -> np
 
 def erase(cfg: Config, eraser, original: Image.Image, rendered: Image.Image, page: Page,
           rs: list[Region]) -> Image.Image:
-    """rendered(Pillow 로 다른 글을 그린 결과)에서 rs 자리의 원문을 지운다. 마스크는 원본에서 잡는다."""
+    """rendered(다른 원문을 지운 그림)에서 rs 자리의 원문을 지운다. 마스크는 원본에서 잡는다. 번역문은 이 뒤에 쓴다."""
     from . import layout as L
 
     a = np.asarray(original.convert("RGB"))
@@ -606,8 +606,23 @@ def design(cfg: Config, src: Path, original: Image.Image, erased: Image.Image, r
     return _merge(svg, extra, w, h) if extra else svg, usages, ""
 
 
-def apply_cached(cfg: Config, eraser, original: Image.Image, rendered: Image.Image, page: Page) -> Image.Image | None:
-    """page.lettering 에 지금 대상과 같은 서명의 SVG 가 있으면 지우고 얹은 결과를, 없으면 None."""
+def erase_cached(cfg: Config, eraser, original: Image.Image, clean: Image.Image, page: Page) -> Image.Image | None:
+    """page.lettering 에 지금 대상과 같은 서명의 SVG 가 있으면 clean 에서 그 자리의 원문까지 지운 그림을, 없으면 None.
+
+    다른 글을 쓰기 전에 지워야 한다. 다 쓴 그림에서 지우면 바로 옆에 새로 쓴 번역문까지 지워졌다(Takeda SS 084쪽: 분할
+    모델이 손글씨와 옆 대사를 한 덩어리로 잡아 'OK☆ 소리…' 의 왼쪽이 뭉개졌다)."""
+    rs = items(page)
+    lt = page.lettering or {}
+    if not rs or lt.get("sig") != signature(rs) or not lt.get("svg"):
+        return None
+    try:
+        return erase(cfg, eraser, original, clean, page, rs)
+    except Exception:  # noqa: BLE001  못 지우면 손글씨 없이 둔다
+        return None
+
+
+def apply_cached(cfg: Config, rendered: Image.Image, page: Page) -> Image.Image | None:
+    """erase_cached 로 지운 그림에 다른 글을 다 쓴 rendered 위에 손글씨 SVG 를 얹은 결과. 못 얹으면 None."""
     rs = items(page)
     lt = page.lettering or {}
     if not rs or lt.get("sig") != signature(rs) or not lt.get("svg"):
@@ -620,6 +635,6 @@ def apply_cached(cfg: Config, eraser, original: Image.Image, rendered: Image.Ima
             pass
         lt["hearts_fixed"] = True
     try:
-        return compose(erase(cfg, eraser, original, rendered, page, rs), lt["svg"], files)
+        return compose(rendered, lt["svg"], files)
     except Exception:  # noqa: BLE001  깨진 SVG 면 손글씨 없이 둔다
         return None
