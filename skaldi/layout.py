@@ -355,6 +355,31 @@ def even_ground(lum: np.ndarray, inside: np.ndarray, text: np.ndarray) -> bool:
     return len(px) >= 50 and float((np.abs(px - np.median(px)) <= 12).mean()) >= EVEN
 
 
+def _merged_halo(lum: np.ndarray, full: np.ndarray, text: np.ndarray, bg: float) -> bool:
+    """닫힌 흰 자리(bool)가 말풍선이 아니라 이웃 글자끼리 붙은 흰 외곽선 덩어리인가.
+
+    열 사이가 좁으면 두꺼운 외곽선이 한 덩어리로 붙어 볼록하고 속도 고르다. 말풍선으로 보면 글자만 칠해 흰 덩어리가 남았다
+    (Takeda SS 093·095·107쪽). 외곽선은 가장자리에서 글자까지가 어디나 글자 크기의 0.2~0.45 배로 고르고, 바깥에 테두리 선이
+    없다. 닫힌 자리 47곳을 재니 테두리 선이 있는 비율이 외곽선은 0.31 이하, 글자에 바짝 붙은 말풍선은 거의 0.5 이상이었다."""
+    k = np.ones((3, 3), np.uint8)
+    ink = (text & full).astype(np.uint8)
+    char = _weighted_short_side(ink * 255)
+    if bg < 246 or not char:                       # 외곽선은 순백이다. 반투명 말풍선은 239 였다
+        return False
+    # 모델이 놓친 획도 글자다. 가장자리의 흐린 픽셀은 뺀다
+    ink |= ((np.abs(lum - bg) > ENCLOSED_TOL) & (cv2.erode(full.astype(np.uint8), k, iterations=4) > 0)).astype(np.uint8)
+    edge = full & (cv2.erode(full.astype(np.uint8), k) == 0)
+    q1, mid, q3 = np.percentile(cv2.distanceTransform(1 - ink, cv2.DIST_L2, 5)[edge], [25, 50, 75])
+    if not 0.1 * char <= mid <= 0.55 * char or q1 < 0.4 * mid or q3 > 1.6 * mid:
+        return False
+    # 테두리 선: 가장자리 바로 바깥(8px)이 그 너머(10~18px)와 안쪽보다 모두 어둡다
+    out = cv2.distanceTransform((~full).astype(np.uint8), cv2.DIST_L2, 5)
+    dark = cv2.erode(np.where((out > 0) & (out <= 8), lum, 255).astype(np.float32), np.ones((13, 13), np.uint8))
+    far = ((out > 10) & (out <= 18)).astype(np.float32)
+    beyond = cv2.blur(lum * far, (37, 37)) / np.maximum(cv2.blur(far, (37, 37)), 1e-4)
+    return float((dark[edge] < np.minimum(beyond, bg)[edge] - 40).mean()) < 0.4
+
+
 def closed_strokes(lum: np.ndarray, box: list[int], ink: np.ndarray, grow: int) -> tuple[np.ndarray, np.ndarray] | None:
     """말풍선 밖 글로 분류됐지만 바탕이 고른 말풍선 안에 든 글자의 (지울 획, 말풍선 안쪽). 둘 다 페이지 크기 bool, 아니면 None.
 
@@ -376,6 +401,8 @@ def closed_strokes(lum: np.ndarray, box: list[int], ink: np.ndarray, grow: int) 
         return None
     text, page = ink[win] > 0, lum[win].astype(np.float32)
     if full.sum() > ROOMY * (x2 - x1) * (y2 - y1) or not even_ground(page, full > 0, text):
+        return None
+    if _merged_halo(page, full > 0, text, bg):
         return None
     # body 는 글자를 이으려고 2px 넓힌 것이라 테두리 선에 걸친다. 도로 깎고, 테두리를 넘어 튀어나온 획도 떼어 낸다
     # (획보다 조금 굵은 붓으로 훑어 못 들어가는 자리). 그대로 두면 획 모양 흰 혹이 남는다
