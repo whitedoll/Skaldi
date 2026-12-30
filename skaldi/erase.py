@@ -210,19 +210,33 @@ def _halo_mask(img: np.ndarray, r: Region, halo, dilate: int, check_bg: bool = T
     # 가로로 다시 쓰는 긴 세로 글(check_bg=False)은 예외다. 띠를 남기면(_fill_in_halo) 화이트보드 같은 밝은 바탕
     # 위에 세로 열 모양 흰 얼룩이 그대로 남는다(test 011·012쪽)
     outer = (dist > reach + 4) & (dist <= reach + 12)
-    pale = lum > 200
+    pale, where = lum > 200, None
     if check_bg:
         if not outer.any():
             return None
         if float(np.median(lum[outer])) > 190:
             # 바탕이 밝아도 희지는 않으면(옅은 하늘색 그라데이션) 글자에 바짝 붙은 흰 띠는 외곽선이다. 남기면 LaMa 가 그 흰색을
             # 번지게 해 큰 얼룩이 되고, 번역문이 얼룩을 피해 밀려났다(Takeda SS 081쪽). 흰 픽셀만 지워 밝은 바탕은 둔다
+            # 글이 흰 바탕과 색 있는 옷에 걸쳐 있기도 하므로(080쪽) 글자 두 칸 길이의 구역마다 따로 본다
             low = crop.min(2)
             inner = (dist > 1.5) & (dist <= 4)
-            if float((low[inner] >= 235).mean()) < 0.9 or float((low[outer] >= 235).mean()) > 0.35:
+
+            def outlined(near: np.ndarray, far: np.ndarray) -> bool:
+                return bool(len(near) and len(far) and (near >= 235).mean() >= 0.9 and (far >= 235).mean() <= 0.35)
+
+            where = np.full(glyph.shape, outlined(low[inner], low[outer]))      # 글 전체가 외곽선이면 쪼개지 않는다
+            tall = bh >= bw
+            n = max(1, round(max(bw, bh) / (2 * g)))
+            edges = np.linspace(0, glyph.shape[0 if tall else 1], n + 1).astype(int)
+            for p, q in zip(edges, edges[1:]):
+                part = np.s_[p:q, :] if tall else np.s_[:, p:q]
+                if outlined(low[part][inner[part]], low[part][outer[part]]):
+                    where[part] = True
+            if not where.any():
                 return None
             pale = low >= 225
-    m = (glyph | (pale & (dist <= reach))).astype(np.uint8) * 255
+    m = glyph | (pale & (dist <= reach))
+    m = (m if where is None else m & where).astype(np.uint8) * 255
     m = cv2.morphologyEx(m, cv2.MORPH_CLOSE, np.ones((5, 5), np.uint8))
     k = max(3, dilate // 2)
     m = cv2.dilate(m, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (2 * k + 1, 2 * k + 1)))
@@ -261,7 +275,16 @@ def _outline_limit(img: np.ndarray, r: Region, tmask: np.ndarray, reach: float =
         return None
     # 분할 모델이 놓친 획·기호(♡, 후리가나)와 그 외곽선도 넣는다
     seed |= ink_glyph_mask(img[c], (r.box[0] - x1, r.box[1] - y1, r.box[2] - x1, r.box[3] - y1))
-    near = cv2.distanceTransform((~seed).astype(np.uint8), cv2.DIST_L2, 5) <= end + max(4, 0.08 * char)
+    dist = cv2.distanceTransform((~seed).astype(np.uint8), cv2.DIST_L2, 5)
+    near = dist <= end + max(4, 0.08 * char)
+    # 외곽선이 1~2px 만 남아도 LaMa 가 그 흰색을 안쪽까지 번지게 한다(Takeda SS 082쪽). 바깥 바탕이 고른 자리에서는 끝에서
+    # 넉넉히 더 간다. 망점 위에서 넓히면 거뭇하게 뭉개지므로 거기는 바짝 자른다(nashio 3권 17쪽)
+    lum = _lum(img[c]).astype(np.float32)
+    rough = np.abs(lum - cv2.GaussianBlur(lum, (0, 0), 2))
+    beyond = (dist > end + 8).astype(np.float32)
+    seen = cv2.blur(beyond, (31, 31))
+    flat = (seen > 0.02) & (cv2.blur(rough * beyond, (31, 31)) < 10 * seen)
+    near |= flat & (dist <= end + max(8, 0.16 * char))
     out = np.zeros((h, w), bool)
     out[c] = near
     return out
