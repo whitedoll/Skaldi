@@ -22,6 +22,27 @@ from ..textfit import (FONT_SCALE, fit_polygon, fit_text, font,
 
 # 세로쓰기에서 가로 모양 그대로 쓰면 어색한 문장부호: 세로 전용 자형(CJK 호환 형태)으로 바꾼다
 
+PINHOLE = 0.06          # 글자 한 칸 넓이 대비. ㅂ·ㅇ 속은 다 들고 줄 사이 빈자리는 빠진다
+
+
+def fill_pinholes(stroke_m: Image.Image, fill_m: Image.Image, size: int) -> Image.Image:
+    """외곽선이 다 메우지 못한 글자 속 틈('ㅃ' 의 ㅂ 안쪽, 손글씨 ㅇ 속)을 외곽선으로 채운다.
+
+    마주 보는 획의 외곽선이 가운데에서 맞닿지 못하면 바탕 그림이 하트·점 모양 조각으로 비쳐 글자가 지저분해 보였다.
+    글자와 외곽선으로 둘러싸인 자리 중 글자 한 칸 넓이의 PINHOLE 배 이하만 채운다(줄 사이의 넓은 빈자리는 둔다)."""
+    solid = np.maximum(np.asarray(stroke_m), np.asarray(fill_m))
+    n, lab, st, _ = cv2.connectedComponentsWithStats((solid < 250).astype(np.uint8), connectivity=4)
+    h, w = solid.shape
+    holes = [i for i in range(1, n) if st[i][4] <= PINHOLE * size * size and st[i][0] > 0 and st[i][1] > 0
+             and st[i][0] + st[i][2] < w and st[i][1] + st[i][3] < h]
+    if not holes:
+        return stroke_m
+    # 구멍 둘레의 반투명한 가장자리까지 채워야 가는 테가 남지 않는다
+    out = np.asarray(stroke_m).copy()
+    out[cv2.dilate(np.isin(lab, holes).astype(np.uint8), np.ones((3, 3), np.uint8)) > 0] = 255
+    return Image.fromarray(out)
+
+
 class PillowRenderer:
     name = "pillow"
 
@@ -199,6 +220,8 @@ class PillowRenderer:
                 lw = text_width(line, plain, S, self.fallback_path)
                 self._glyph_masks(stroke_m, fill_m, (W * ss - lw) / 2, (pad + i * int(p.size * LINE)) * ss, line,
                                   plain, S, ow * ss)
+            if stroke_m is not None:
+                stroke_m = fill_pinholes(stroke_m, fill_m, S)
             if ss > 1:
                 stroke_m = stroke_m.resize((W, H), Image.LANCZOS) if stroke_m is not None else None
                 fill_m = fill_m.resize((W, H), Image.LANCZOS)
@@ -432,6 +455,8 @@ class PillowRenderer:
         for i, (line, lw) in enumerate(zip(lines, widths)):
             self._glyph_masks(stroke_m, fill_m, mx - lw / 2, top + i * line_h, line, font_path, S, ow)
 
+        if stroke_m is not None:
+            stroke_m = fill_pinholes(stroke_m, fill_m, S)
         masks = [m for m in (stroke_m, fill_m) if m is not None]
         if angle:
             masks = [m.rotate(angle, resample=Image.BICUBIC, expand=True) for m in masks]
@@ -464,6 +489,8 @@ class PillowRenderer:
         for text, cx, y in lines:
             w = text_width(text, font_path, S, self.fallback_path)
             self._glyph_masks(stroke_m, fill_m, cx * ss + edge - w / 2, y * ss + edge, text, font_path, S, ow)
+        if stroke_m is not None:
+            stroke_m = fill_pinholes(stroke_m, fill_m, S)
         masks = [mk for mk in (stroke_m, fill_m) if mk is not None]
         if ss > 1:
             masks = [mk.resize((max(1, round(mk.width / ss)), max(1, round(mk.height / ss))), Image.LANCZOS)
