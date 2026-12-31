@@ -213,6 +213,7 @@ render:
     gothic: fonts/NanumSquareRoundB.ttf
     hand: fonts/NanumPenScript-Regular.ttf      # 붓 서체는 한글이 뭉개져 펜 서체를 씀
     fallback: fonts/NanumSquareRoundB.ttf   # 손글씨 폰트에 없는 ♥ 〜 … 를 대신 그림
+    plate: fonts/sfx/Jua-Regular.ttf        # 검은 얼룩 위 손글씨 대사(layout.ink_plate). 가는 펜 글씨는 얼룩에 묻힌다
   font_scale:                   # 폰트별 크기 보정
     hand: 1.42
 

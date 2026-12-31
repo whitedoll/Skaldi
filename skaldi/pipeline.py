@@ -234,7 +234,7 @@ class Pipeline:
         import copy
         import re
 
-        from .layout import OUTSIDE_NOTE, mark_sfx
+        from .layout import OUTSIDE_NOTE, WHITE_NOTE, mark_sfx
         from .order import too_long_for_sfx
 
         p = copy.deepcopy(page)
@@ -242,7 +242,7 @@ class Pipeline:
             mark_sfx(p, items, (p.height, p.width))
         # 보탠 말풍선 밖 글은 짧으면 효과음일 때가 많다. 그것만으로 대사 있는 장이라고 하지 않는다
         if any(r.category != "sfx" and re.search(r"\w", r.text_ja or "")
-               and (r.notes != OUTSIDE_NOTE or too_long_for_sfx(r.text_ja)) for r in p.regions):
+               and (r.notes not in (OUTSIDE_NOTE, WHITE_NOTE) or too_long_for_sfx(r.text_ja)) for r in p.regions):
             return None
         n = sum(r.category == "sfx" for r in p.regions)
         return f"효과음 {n}곳뿐" if n else "글자 없음"
@@ -475,9 +475,18 @@ class Pipeline:
                                               self._moji_bubbles(image, page)):
                 regions.append(Region(id=len(regions), kind="bubble_text", box=box, bubble_box=bubble, notes=BUBBLE_NOTE))
         if layout_items is not None and self._fill_outside():
-            from .layout import OUTSIDE_NOTE, missed_outside
+            from .inkplate import blot, white_groups
+            from .layout import OUTSIDE_NOTE, WHITE_NOTE, missed_outside
+            lum = np.asarray(image.convert("L"))
             for box in missed_outside(layout_items, [r.box for r in regions]):
+                # 얼룩 글 옆의 다른 글까지 한 상자로 잡힌 것은 얼룩에 맞춰 줄인다(함께 읽으면 두 판독이 어긋난다)
+                if lc.ink_plate and (m := blot(lum, box, alone=True)) is not None:
+                    ys, xs = np.nonzero(m)
+                    box = [max(box[0], int(xs.min())), max(box[1], int(ys.min())),
+                           min(box[2], int(xs.max()) + 1), min(box[3], int(ys.max()) + 1)]
                 regions.append(Region(id=len(regions), kind="free_text", box=box, notes=OUTSIDE_NOTE))
+            for box in white_groups(lum, [r.box for r in regions]):
+                regions.append(Region(id=len(regions), kind="free_text", box=box, notes=WHITE_NOTE))
         if layout_items is not None and self.cfg.layout.fill_missed:
             regions += self._missed_regions(layout_items, regions, image)
         clip_to_panel(regions, layout_items)
@@ -557,14 +566,22 @@ class Pipeline:
             if n := sum(r.notes == BUBBLE_NOTE for r in kept):
                 console.print(f"  탐지기가 놓친 말풍선 글 {n}곳을 보탭니다", style="dim")
         if self._fill_outside():
-            from .layout import OUTSIDE_NOTE
-            least = lc.outside_min
-            kept = [r for r in page.regions if r.notes != OUTSIDE_NOTE or reads_as_speech(r.text_ja, r.ocr_conf, least)]
+            from .inkplate import blot
+            from .layout import OUTSIDE_NOTE, WHITE_NOTE
+            lum = np.asarray(image.convert("L"))
+
+            def accepted(r: Region) -> bool:
+                if reads_as_speech(r.text_ja, r.ocr_conf, lc.outside_min):
+                    return True
+                return (lc.ink_plate and r.notes == OUTSIDE_NOTE and reads_as_speech(r.text_ja, r.ocr_conf, lc.plate_min)
+                        and blot(lum, r.box) is not None)
+
+            kept = [r for r in page.regions if r.notes not in (OUTSIDE_NOTE, WHITE_NOTE) or accepted(r)]
             if len(kept) < len(page.regions):
                 page.regions = kept
                 for i, r in enumerate(kept):
                     r.id = i
-            if n := sum(r.notes == OUTSIDE_NOTE for r in kept):
+            if n := sum(r.notes in (OUTSIDE_NOTE, WHITE_NOTE) for r in kept):
                 console.print(f"  탐지기가 놓친 말풍선 밖 글 {n}곳을 보탭니다", style="dim")
         # 판독이 끝난 뒤에 넓힌다(줄표까지 읽히면 장음·한 일 자로 섞인다)
         for r in page.regions:
@@ -608,9 +625,12 @@ class Pipeline:
             page.models["vision"] = self.cfg.llm.vision_model
         # 보탠 말풍선 밖 글은 열에 아홉이 짧은 소리다(8개 작품 200쪽에서 176곳 중 대사는 두세 곳). 짧은 것은 효과음으로 두어
         # 동작·사물 소리는 원본을 남기고, 말·신음은 손글씨로 그리게 한다(letter_local.ask_sounds 가 가린다)
-        from .layout import OUTSIDE_NOTE
+        from .layout import OUTSIDE_NOTE, WHITE_NOTE
         from .order import too_long_for_sfx
         for r in page.regions:
+            if r.notes == WHITE_NOTE:        # 그림을 가로지르는 큰 글씨라 말이어도 손글씨로 크게 그린다
+                r.category, r.render, r.erase = "sfx", False, "none"
+                r.sound = False if too_long_for_sfx(r.text_ja) else None
             if r.notes == OUTSIDE_NOTE and not too_long_for_sfx(r.text_ja):
                 r.category, r.render, r.erase = "sfx", False, "none"
         if self.cfg.ocr.cross_check:
@@ -1090,7 +1110,12 @@ class Pipeline:
             apply_label_policy(page, self.cfg, is_cover=not self.cfg.frontmatter.skip and self._cover is not None
                                and src == self._cover)
             if alone:
-                page.layout = self.layout_items(src, Image.open(src).convert("RGB"))      # 글자 색을 잴 때 쓴다
+                original = Image.open(src).convert("RGB")
+                page.layout = self.layout_items(src, original)      # 글자 색을 잴 때 쓴다
+                if self.cfg.layout.ink_plate:
+                    from .inkplate import mark_plates
+                    if n := mark_plates(page, np.asarray(original)):
+                        console.print(f"  {src.name}: 검은 얼룩을 깐 글 {n}곳은 얼룩을 남기고 씁니다", style="dim", markup=False)
             if alone and (n := LL.mark(self.cfg, page, Image.open(src))):
                 console.print(f"  {src.name}: 효과음·신음 {n}곳은 로컬 손글씨로 그립니다", style="dim", markup=False)
             # 지우기·렌더링 단계 경고는 이번 실행에서 다시 만들어지므로 옛것을 지운다

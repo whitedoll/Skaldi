@@ -152,6 +152,10 @@ def erase_mask(image: np.ndarray, rs: list[Region], layout: list[dict] | None) -
 
     total = np.zeros((h, w), np.uint8)
     for r in rs:
+        if r.notes == L.WHITE_NOTE:             # 분할 모델이 못 본 글씨라 픽셀로 잡는다
+            from .inkplate import white_mask
+            total |= white_mask(lum, r.box)
+            continue
         if closed := closed_strokes(image, r, layout):
             total |= closed[0].astype(np.uint8) * 255
             continue

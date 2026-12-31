@@ -18,6 +18,7 @@ from PIL import Image
 from .columns import dominant_colors, find_columns, glyph_size, ink_glyph_mask, is_vertical_block
 from .config import Config
 from .handwriting import is_handwritten
+from .inkplate import blot, inner_box, wipe
 from .layout import BUBBLE_NOTE, bubble_for, bubble_masks, closed_strokes, limit_to_text, paint_flat, stroke_grow, text_mask
 from .order import _SOLID_MARKS, pixel_style_check
 from .page import Page, Region
@@ -920,6 +921,14 @@ class Eraser:
         src = img.copy()                     # 말풍선 테두리를 원본에서 되살리고, 닫힌 테두리 안의 획을 고를 때 쓴다
         src_lum = _lum(src)
 
+        plates: dict[int, np.ndarray] = {}         # id(r) → 남길 검은 얼룩
+        for r in page.regions:
+            if r.plate and r.render and not r.lettering:
+                m = blot(src_lum, r.box)
+                if m is None:
+                    r.plate = False
+                else:
+                    plates[id(r)] = m
         if self.cfg.render.free_place:
             free_false_bubbles(page, img)
 
@@ -937,6 +946,9 @@ class Eraser:
         slanted = self._slanted(page, orig_gray)   # id(r) → 기운 가로 글줄(핸드폰 화면의 채팅, 간판, 쪽지)
         for r in page.regions:
             r.angle, r.rot_box = 0.0, None
+            if id(r) in plates:
+                r.writing, r.glyph_px = "auto", None
+                continue
             if id(r) in slanted:
                 r.writing, r.angle, r.glyph_px = "auto", slanted[id(r)].angle, round(1.1 * slanted[id(r)].glyph)
                 continue
@@ -965,6 +977,10 @@ class Eraser:
             r.body_box, r.target_box, r.widened = None, None, False
             r.text_rgb, r.outline_rgb, r.weight, r.weight_ratio = None, None, "regular", None
             if not r.render or r.erase == "none":
+                continue
+            if id(r) in plates:
+                r.style, r.handwritten, r.text_color = "hand", True, "black"
+                r.target_box = inner_box(plates[id(r)], r.box)
                 continue
             if self.cfg.render.match_color or self.cfg.render.match_style:
                 try:
@@ -1059,13 +1075,17 @@ class Eraser:
             except Exception as ex:  # noqa: BLE001
                 page.warnings.append(f"말풍선 안쪽 칠하기 실패, 글자만 지운 채로 둠: {ex}")
 
+        for m in plates.values():           # 이웃 글을 지우다 깎인 얼룩까지 원본에서 되살리고 글자만 지운다
+            img[m] = src[m]
+            wipe(img, m)
+
         # 말풍선 본체를 재서 글자 상자의 기준으로 삼는다. 넓히기를 끄더라도 이건 필요하다
         # (탐지기가 준 bubble_box 는 꼬리·뿔까지 감싸서 중심이 본체와 어긋난다).
         gray = cv2.cvtColor(img, cv2.COLOR_RGB2GRAY)
         tilted: dict[int, tuple[float, float, float, float]] = {}     # id(r) → 세운 말풍선 상자
         bubbles = bubble_masks(page.layout, (h, w)) if self.cfg.layout.body else []
         for r in page.regions:
-            if not (r.render and r.erase == "white" and r.kind == "bubble_text"):
+            if id(r) in plates or not (r.render and r.erase == "white" and r.kind == "bubble_text"):
                 continue
             try:
                 # 분할 모델이 잡은 말풍선이 있으면 그 윤곽을 쓴다. 색으로 채워 나가면 망점·반투명·빗금에서
@@ -1086,7 +1106,7 @@ class Eraser:
             except Exception as ex:  # noqa: BLE001
                 page.warnings.append(f"말풍선 넓히기 실패 (id={r.id}): {ex}")
         for r in page.regions:
-            if r.render and r.kind == "bubble_text" and r.erase == "lama" and not r.lettering:
+            if r.render and r.kind == "bubble_text" and r.erase == "lama" and not r.lettering and id(r) not in plates:
                 r.body_box = list(r.box)            # 비치는 말풍선은 안쪽을 잴 수 없다. 원문 글자가 차지한 자리는 테두리에 닿지 않는다
         assign_target_boxes(page, self.cfg)
         try:

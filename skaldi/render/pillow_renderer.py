@@ -18,11 +18,15 @@ from ..page import Page, Region
 from ..placement import LINE, _bare, _spoken, place
 from ..rows import lay_out, widest
 from ..textfit import (FONT_SCALE, fit_polygon, fit_text, font,
-                       run_size, source_font_size, split_runs, split_variation, text_width, unsupported)
+                       run_size, source_font_size, split_runs, split_variation, text_width, unsupported, wrap)
 
 # 세로쓰기에서 가로 모양 그대로 쓰면 어색한 문장부호: 세로 전용 자형(CJK 호환 형태)으로 바꾼다
 
 PINHOLE = 0.06          # 글자 한 칸 넓이 대비. ㅂ·ㅇ 속은 다 들고 줄 사이 빈자리는 빠진다
+
+
+PLATE_STROKE = 0.16      # 검은 얼룩 위 글자의 흰 외곽선 두께(글자 크기 대비)
+PLATE_MAX = 0.03         # 얼룩 글의 가장 큰 글자(페이지 높이 대비)
 
 
 def fill_pinholes(stroke_m: Image.Image, fill_m: Image.Image, size: int) -> Image.Image:
@@ -67,6 +71,8 @@ class PillowRenderer:
     def pick_font(self, r: Region) -> tuple[str, float]:
         """영역의 폰트 경로와 크기 보정 배율. 말풍선 안 손글씨 대사만 손글씨 글꼴이고 나머지는 모두 기본 고딕이다."""
         rc = self.cfg.render
+        if r.plate and "plate" in rc.fonts:
+            return str(self.cfg.abs(Path(rc.fonts["plate"]))), 1.0
         key = "hand" if rc.hand_dialogue and r.handwritten and r.kind == "bubble_text" else "gothic"
         path, scale = rc.fonts.get(key), rc.font_scale.get(key, 1.0)
         if not path:
@@ -122,7 +128,9 @@ class PillowRenderer:
                 r.text_ko = re.sub(r"\s{2,}", " ", cleaned).strip() or r.text_ko
         for r in todo:
             r.placed = None
-        todo = [r for r in todo if not self._draw_rows(img, page, r)]
+        for r in (r for r in todo if r.plate):          # 검은 얼룩을 깐 글은 얼룩을 채우는 크기로 그 안에 쓴다
+            self._draw_region(img, r, page, base, minimum)
+        todo = [r for r in todo if not r.plate and not self._draw_rows(img, page, r)]
         if rc.free_place:
             todo = self._draw_free(img, clean, original, page, todo)
         self._measure_source(todo, base, original)
@@ -415,6 +423,20 @@ class PillowRenderer:
             x += df.textlength(chunk, font=f)
         return x
 
+    def _fit_plate(self, text: str, font_path: str, box_w: int, box_h: int, base: int, minimum: int,
+                   ratio: float) -> tuple[int, list[str], bool] | None:
+        """얼룩 글의 (크기, 줄, False). 줄 끝에 매단 ♥ 와 흰 외곽선까지 얼룩 안에 드는 가장 큰 크기. 좁은 얼룩에 짧은
+        외침(모봇♥)은 글자 단위로 끊어 세로로 쌓는다. 그래도 안 들어가면 None."""
+        spacing = self.cfg.render.line_spacing
+        for size in range(base, minimum - 1, -2):
+            room = box_w - 2 * size * ratio
+            for chars in (False, True):
+                lines = wrap(text, font_path, size, int(room), allow_char_break=chars, fallback=self.fallback_path)
+                if (lines and int(size * spacing) * len(lines) <= box_h
+                        and max(text_width(ln, font_path, size, self.fallback_path) for ln in lines) <= room):
+                    return size, lines, False
+        return None
+
     def _fit_dots(self, text: str, font_path: str, box_w: int, box_h: int, target: int) -> tuple[int, str]:
         """말줄임표뿐인 대사의 (크기, 그릴 글). 한 줄로 쓰고, 점이 많아 좁은 자리에서 작아지면 점 셋으로 줄여 크게 쓴다."""
         def fitted(t: str) -> int:
@@ -441,7 +463,10 @@ class PillowRenderer:
         on_art = r.kind == "free_text" or r.text_color == "outline"
         ratio = rc.stroke_ratio if on_art else rc.bubble_stroke_ratio
         font_path, fscale = self.pick_font(r)
-        base = self._base_for(r, base)
+        if r.plate:                                 # 원문도 얼룩을 꽉 채운다. 흰 외곽선이 검은 바탕과 글자를 가른다
+            ratio, base, r.src_font_size = PLATE_STROKE, int(PLATE_MAX * page.height), None
+        else:
+            base = self._base_for(r, base)
         base, minimum = max(6, int(base * fscale)), max(6, int(minimum * fscale))
         # 원문 글자 크기에서 너무 작아지지 않게 한다. 자리가 좁아 안 들어가면 더 줄이기 전에 단어 중간에서도
         # 줄을 바꾼다(fit_text). 한 페이지에서 번역문이 44~80px 로 제각각이던 것(test 011쪽)을 막는다
@@ -466,6 +491,10 @@ class PillowRenderer:
         else:
             size, lines, overflow = fit_text(r.text_ko, font_path, box_w, box_h, base, minimum,
                                              rc.line_spacing, fallback=self.fallback_path, word_minimum=word_min)
+            # 얼룩 글은 줄 끝에 매단 ♥ 와 흰 외곽선까지 얼룩 안에 들어야 한다(좁은 얼룩에서 글이 밖으로 나갔다)
+            if r.plate:
+                size, lines, overflow = self._fit_plate(r.text_ko, font_path, box_w, box_h, base, minimum, ratio) or (
+                    size, lines, overflow)
         r.font_size, r.overflow = size, overflow
         outline_w = max(1, round(size * ratio)) if ratio > 0 else 0
 

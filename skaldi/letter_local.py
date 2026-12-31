@@ -265,7 +265,8 @@ def source_look(arr: np.ndarray, r: Region, layout: list[dict] | None) -> tuple[
     모델은 굵은 붓글씨를 가늘다고 하거나, 곧은 글을 비스듬히 늘어놓거나, 글자마다 반대로 기울이는 일이 잦다."""
     x1, y1, x2, y2 = r.box
     crop = arr[y1:y2, x1:x2, :3].astype(np.float32) @ np.array([0.299, 0.587, 0.114], np.float32)
-    ink = (LT.erase_mask(arr, [r], layout)[y1:y2, x1:x2] > 0) & (crop < 90)
+    light = r.color_fix is not None and min(r.color_fix) > 200 and r.outline_fix is not None and max(r.outline_fix) < 60
+    ink = (LT.erase_mask(arr, [r], layout)[y1:y2, x1:x2] > 0) & (crop > 215 if light else crop < 90)
     if ink.mean() < 0.01:
         return None
     lean = _line_lean(ink, len(_KANA.findall(r.text_ja)))
@@ -402,7 +403,7 @@ def _drawable(page: Page) -> list[Region]:
     from .normalize import leftover_cjk
 
     return [r for r in page.regions
-            if r.category in ("sfx", "filler") and (not r.render or r.lettering) and not r.needs_review
+            if r.category in ("sfx", "filler") and (not r.render or r.lettering) and not r.needs_review and not r.plate
             and r.notes != "수동 지정" and re.search(r"\w", r.text_ja) and re.search(r"\w", r.text_ko)
             and not leftover_cjk(r.text_ko)]
 
@@ -450,9 +451,13 @@ def mark(cfg: Config, page: Page, original: Image.Image) -> int:
     동작·사물 소리는 원본을 둔다(글자만 보고 옮기면 장면과 안 맞는다). 말풍선 안의 것은 letter_bubble_sounds 를 따른다.
     예전에 표시한 것도 다시 정한다."""
     from .erase import measure_text_style, tinted_by_mask, tinted_on_white
+    from .inkplate import white_letters
+    from .layout import bubble_for, bubble_masks
     from .review import _extra_colors
 
     arr, n = np.asarray(original.convert("RGB")), 0
+    lum = np.asarray(original.convert("L"))
+    bubbles = bubble_masks(page.layout, lum.shape)
     for r in _drawable(page):
         in_bubble = r.kind == "bubble_text" and cfg.review.letter_bubble_sounds
         if not (cfg.review.letter_sounds or in_bubble) and r.sound is not False:
@@ -460,6 +465,14 @@ def mark(cfg: Config, page: Page, original: Image.Image) -> int:
             continue
         n += 1
         r.style = "hand"                      # 예전 실행의 획 굵기 점검이 인쇄체로 되돌려 놓은 것도 손글씨로
+        seg = bubble_for(r.box, bubbles)
+        # 흰 말풍선 안의 검은 글자는 글자 사이 흰 틈이 테두리에 싸여 흰 글씨처럼 잰다(Remu 67쪽 んぉっ)
+        if (seg is None or np.median(lum[seg > 0]) < 128) and white_letters(lum, r.box):   # 열로 재면 두꺼운 검은 테두리를 글자로 봐 검게 그렸다(Kuramari 2쪽)
+            if r.lettering and r.color_fix != [255, 255, 255]:
+                page.lettering = None         # 다른 색으로 그려 둔 것은 다시 그린다
+            r.color_fix, r.outline_fix = [255, 255, 255], [0, 0, 0]
+            r.render, r.erase, r.lettering = True, "none", "svg"
+            continue
         if r.lettering:
             continue
         look = r.model_copy(deep=True)

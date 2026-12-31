@@ -519,6 +519,7 @@ def missed_bubbles(items: list[dict] | None, weak: list, boxes: list[list[int]],
 
 
 OUTSIDE_NOTE = "말풍선 밖 글 보충"
+WHITE_NOTE = "큰 흰 글씨 보충"      # 두 모델이 다 놓친, 검은 테두리를 두른 큰 흰 글씨(inkplate.white_groups)
 # 쪼개진 열 사이 틈의 상한(열 폭 대비). 한 글의 열은 0.1 이하였고, 0.41 떨어진 다른 외침 둘(ビクンッ / ミルクでちゃうッ)이
 # 묶이면 한쪽만 읽혀 나머지가 사라졌다
 OUTSIDE_GAP = 0.25
