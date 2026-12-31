@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import math
 import re
+from contextlib import contextmanager
 
 import cv2
 import numpy as np
@@ -22,7 +23,7 @@ from .order import _SOLID_MARKS, pixel_style_check
 from .page import Page, Region
 from .rows import fill_flat
 from .placement import free_false_bubbles
-from .skew import rotated_body, rotated_extent, text_angle
+from .skew import TiltedLines, line_room, page_tilts, rotated_body, rotated_extent, text_angle
 from .textfit import fit_polygon, fit_text, natural_width, source_font_size
 
 
@@ -933,8 +934,12 @@ class Eraser:
         see_through: dict[int, tuple] = {}         # 비치는 말풍선 글의 (채움 색, 둘레 색). 지우는 방법은 바꾸지 않는다
         tmask = text_mask(page.layout, (h, w)) if self.cfg.layout.erase else None
         seg_bubbles = bubble_masks(page.layout, (h, w)) if tmask is not None else []
+        slanted = self._slanted(page, orig_gray)   # id(r) → 기운 가로 글줄(핸드폰 화면의 채팅, 간판, 쪽지)
         for r in page.regions:
             r.angle, r.rot_box = 0.0, None
+            if id(r) in slanted:
+                r.writing, r.angle, r.glyph_px = "auto", slanted[id(r)].angle, round(1.1 * slanted[id(r)].glyph)
+                continue
             r.writing, r.glyph_px, colors = _free_columns(img, r, self.cfg)
             if colors:
                 col_colors[id(r)] = colors
@@ -983,55 +988,56 @@ class Eraser:
                 r.outline_rgb = halo if halo and abs(lum(halo) - lum(fill)) > 80 else None
             if id(r) in see_through and self.cfg.render.match_color:
                 r.text_rgb, r.outline_rgb = see_through[id(r)]
-            # 닫힌 테두리 안에 든 글은 획만 지운다. 둘레의 흰색은 외곽선이 아니라 말풍선 바탕이다
-            # 보탠 말풍선(BUBBLE_NOTE)은 분할 모델이 말풍선도 글자도 못 본 곳이 많아 상자째 지워져 말풍선이 사라졌다
-            closed = None
-            if tmask is not None and r.kind == "free_text" and r.erase == "lama":
-                closed = closed_strokes(src_lum, r.box, tmask, stroke_grow(src_lum))
-            elif tmask is not None and BUBBLE_NOTE in r.notes and bubble_for(r.box, seg_bubbles) is None:
-                from .lettering import closed_inside, erase_mask
-                inside = closed_inside(src, r, page.layout)
-                closed = (erase_mask(src, [r], page.layout) > 0,
-                          np.zeros((h, w), bool) if inside is None else inside)
-            if closed:
-                spot = closed[0].astype(np.uint8) * 255
-                paint_flat(src, img, spot, closed[1])       # 칠한 자리는 spot 에서 빠진다
-                lama_mask = np.maximum(lama_mask, spot)
-                continue
-            # 그림 위 글자의 흰 외곽선 띠까지 지운다. 띠를 남기면 원문 모양의 흰 얼룩이 남는다
-            # (긴 세로 글뿐 아니라 짧은 세로 글도 마찬가지다)
-            halo_m = None
-            if e.lama and (r.kind == "free_text" or r.erase == "lama"):
-                halo = col_colors[id(r)][1] if id(r) in col_colors else _halo_color(img, r)
-                halo_m = _halo_mask(img, r, halo, e.lama_dilate, check_bg=r.writing != "hcols")
-            tight = None
-            if e.lama and tmask is not None and r.kind == "free_text":
-                tight = _outline_limit(src, r, tmask)
-            if halo_m is not None:
-                if tight is not None:
-                    halo_m = halo_m * tight
-                lama_mask = np.maximum(lama_mask, halo_m)
-            if halo_m is not None and r.writing == "hcols":
-                pass                                # 열로 찾은 글자 + 외곽선이 전부다
-            elif id(r) in col_colors and _fill_in_halo(img, r, col_colors[id(r)][1]):
-                pass                                # 흰 외곽선은 두고 글자만 지웠다
-            elif r.erase == "white":
-                erase_bubble_text(img, r, e.bubble_padding,
-                                  lama_mask=lama_mask if e.lama else None, tmask=tmask,
-                                  bmask=bubble_for(r.box, seg_bubbles) if tmask is not None else None)
-            elif r.erase == "lama":
-                x1, y1, x2, y2 = _clip(r.box, w, h, e.lama_dilate)
-                art = _art_text_mask(orig_gray, r.box, e.lama_dilate, (x1, y1, x2, y2))
-                if tmask is not None:
-                    tb = (r.box[0] - x1, r.box[1] - y1, r.box[2] - x1, r.box[3] - y1)
-                    g = orig_gray[y1:y2, x1:x2].astype(np.float32)
-                    ring = np.ones(g.shape, bool); ring[3:-3, 3:-3] = False
-                    cut = limit_to_text(art, tmask[y1:y2, x1:x2], tb, _halo_px(r) + e.lama_dilate,
-                                        g, float(np.median(g[ring])) if ring.any() else None)
-                    art = cut if cut is not None else art
-                if tight is not None:
-                    art = art * tight[y1:y2, x1:x2]
-                lama_mask[y1:y2, x1:x2] = np.maximum(lama_mask[y1:y2, x1:x2], art)
+            with _only_line(slanted.get(id(r)), img, lama_mask):
+                # 닫힌 테두리 안에 든 글은 획만 지운다. 둘레의 흰색은 외곽선이 아니라 말풍선 바탕이다
+                # 보탠 말풍선(BUBBLE_NOTE)은 분할 모델이 말풍선도 글자도 못 본 곳이 많아 상자째 지워져 말풍선이 사라졌다
+                closed = None
+                if tmask is not None and r.kind == "free_text" and r.erase == "lama":
+                    closed = closed_strokes(src_lum, r.box, tmask, stroke_grow(src_lum))
+                elif tmask is not None and BUBBLE_NOTE in r.notes and bubble_for(r.box, seg_bubbles) is None:
+                    from .lettering import closed_inside, erase_mask
+                    inside = closed_inside(src, r, page.layout)
+                    closed = (erase_mask(src, [r], page.layout) > 0,
+                              np.zeros((h, w), bool) if inside is None else inside)
+                if closed:
+                    spot = closed[0].astype(np.uint8) * 255
+                    paint_flat(src, img, spot, closed[1])       # 칠한 자리는 spot 에서 빠진다
+                    np.maximum(lama_mask, spot, out=lama_mask)
+                    continue
+                # 그림 위 글자의 흰 외곽선 띠까지 지운다. 띠를 남기면 원문 모양의 흰 얼룩이 남는다
+                # (긴 세로 글뿐 아니라 짧은 세로 글도 마찬가지다)
+                halo_m = None
+                if e.lama and (r.kind == "free_text" or r.erase == "lama"):
+                    halo = col_colors[id(r)][1] if id(r) in col_colors else _halo_color(img, r)
+                    halo_m = _halo_mask(img, r, halo, e.lama_dilate, check_bg=r.writing != "hcols")
+                tight = None
+                if e.lama and tmask is not None and r.kind == "free_text":
+                    tight = _outline_limit(src, r, tmask)
+                if halo_m is not None:
+                    if tight is not None:
+                        halo_m = halo_m * tight
+                    np.maximum(lama_mask, halo_m, out=lama_mask)
+                if halo_m is not None and r.writing == "hcols":
+                    pass                                # 열로 찾은 글자 + 외곽선이 전부다
+                elif id(r) in col_colors and _fill_in_halo(img, r, col_colors[id(r)][1]):
+                    pass                                # 흰 외곽선은 두고 글자만 지웠다
+                elif r.erase == "white":
+                    erase_bubble_text(img, r, e.bubble_padding,
+                                      lama_mask=lama_mask if e.lama else None, tmask=tmask,
+                                      bmask=bubble_for(r.box, seg_bubbles) if tmask is not None else None)
+                elif r.erase == "lama":
+                    x1, y1, x2, y2 = _clip(r.box, w, h, e.lama_dilate)
+                    art = _art_text_mask(orig_gray, r.box, e.lama_dilate, (x1, y1, x2, y2))
+                    if tmask is not None:
+                        tb = (r.box[0] - x1, r.box[1] - y1, r.box[2] - x1, r.box[3] - y1)
+                        g = orig_gray[y1:y2, x1:x2].astype(np.float32)
+                        ring = np.ones(g.shape, bool); ring[3:-3, 3:-3] = False
+                        cut = limit_to_text(art, tmask[y1:y2, x1:x2], tb, _halo_px(r) + e.lama_dilate,
+                                            g, float(np.median(g[ring])) if ring.any() else None)
+                        art = cut if cut is not None else art
+                    if tight is not None:
+                        art = art * tight[y1:y2, x1:x2]
+                    lama_mask[y1:y2, x1:x2] = np.maximum(lama_mask[y1:y2, x1:x2], art)
 
         page_weight_check(page, self.cfg.render.bold_stroke_ratio)
 
@@ -1069,7 +1075,7 @@ class Eraser:
                 seg = bubble_for(r.box, bubbles)
                 if seg is not None:
                     interior, body = self._pick_body(r, interior, body, seg)
-                if body and e.widen_bubbles and r.text_ko.strip():
+                if body and e.widen_bubbles and r.text_ko.strip() and id(r) not in slanted:
                     self._widen(img, gray, r, page, interior, body)
                 if r.angle and interior is not None and r.body_box and not r.widened:
                     center = ((r.box[0] + r.box[2]) / 2, (r.box[1] + r.box[3]) / 2)
@@ -1089,8 +1095,20 @@ class Eraser:
             page.warnings.append(f"폴리곤 배치 실패, 네모로 둠: {ex}")
             for r in page.regions:
                 r.poly = None
-        self._assign_rot_boxes(page, orig_gray, tilted)
+        self._assign_rot_boxes(page, orig_gray, tilted, slanted, gray)
         return Image.fromarray(img)
+
+    def _slanted(self, page: Page, gray: np.ndarray) -> dict[int, TiltedLines]:
+        """그릴 글 가운데 기운 가로 글줄. {id(r): 글줄}"""
+        if not self.cfg.render.follow_angle:
+            return {}
+        todo = {id(r): (r.box, len(re.findall(r"\w", r.text_ja))) for r in page.regions
+                if r.render and r.erase != "none" and not r.lettering and not r.says}
+        try:
+            return page_tilts(gray, todo)
+        except Exception as ex:  # noqa: BLE001
+            page.warnings.append(f"기운 글줄 측정 실패: {ex}")
+            return {}
 
     def _wipe_bubbles(self, img: np.ndarray, src: np.ndarray, page: Page,
                       bubbles: list[tuple[list[int], np.ndarray]], tmask: np.ndarray) -> int:
@@ -1305,15 +1323,25 @@ class Eraser:
         return out
 
     def _assign_rot_boxes(self, page: Page, gray: np.ndarray,
-                          tilted: dict[int, tuple[float, float, float, float]]) -> None:
+                          tilted: dict[int, tuple[float, float, float, float]],
+                          slanted: dict[int, TiltedLines], cleaned: np.ndarray) -> None:
         """기운 글자의 배치 상자(세운 좌표)를 정한다. 못 정하면 각도를 0 으로 돌려 똑바로 그린다.
 
         말풍선 안: 말풍선을 글자 각도만큼 세워서 잰 본체. 단, 겹침 처리(_stack_overlapping)가
         배치 상자를 잘랐다면 한 말풍선을 여러 영역이 나눠 쓰는 경우라 세운 본체를 통째로 쓸 수 없다.
+        기운 가로 글줄(slanted): 원문 글줄이 놓였던 자리 그대로. 글을 지운 그림(cleaned)에서 채팅 말풍선 안쪽이
+        잡히면 그 안에서 넓힌다. 이웃을 피해 줄인 target_box 는 쓰지 않는다 — 비스듬한 채팅은 똑바른 상자끼리는
+        겹쳐도 글끼리는 떨어져 있어, 그 상자에 맞추면 글이 옆으로 밀리거나 각도를 잃었다.
         말풍선 밖: 기운 글자 덩어리를 세운 크기에, 이웃을 보고 넓혀 준 폭(target_box - box)을 더한다."""
         rc = self.cfg.render
         for r in page.regions:
             if not r.angle:
+                continue
+            if id(r) in slanted:
+                t = slanted[id(r)]
+                w, h = line_room(cleaned, r.box, t, rc.bubble_inner_margin) or (t.w, t.h)
+                r.rot_box = [round(v, 1) for v in (t.cx, t.cy, w, h)]
+                r.poly, r.group = None, None        # 겹친 말풍선 배치는 똑바른 글을 위한 것이다
                 continue
             if not r.render or not r.target_box or r.widened:
                 r.angle = 0.0
@@ -1538,6 +1566,24 @@ def assign_target_boxes(page: Page, cfg: Config, margin: int = 10) -> None:
                 links.append((a, b))
     _number_groups(in_bubble, links)
     _separate_leftovers(drawn)
+
+
+@contextmanager
+def _only_line(t: TiltedLines | None, img: np.ndarray, mask: np.ndarray):
+    """기운 글줄을 지우는 동안 그 글줄 자리 밖에 생긴 변화를 되돌린다(img·mask 제자리). t 가 None 이면 아무것도 안 한다.
+
+    기운 글을 감싼 똑바른 상자는 모서리가 넓게 비어 옆 글자까지 든다. 상자대로 지우면 번역하지 않는 이웃
+    (화면의 시계 '18:54')이 함께 지워졌다."""
+    if t is None:
+        yield
+        return
+    img0, mask0 = img.copy(), mask.copy()
+    yield
+    # 물음표 점·받침까지 들도록 글자의 절반을 더 준다. 줄 높이가 이미 글자보다 넉넉하면 그만큼 덜 준다(간판 테두리가 뭉개졌다)
+    mw, mh = 1.4 * t.glyph, 2 * max(0.25 * t.glyph, 0.5 * t.glyph - (t.h / t.lines - t.glyph))
+    line = np.zeros(mask.shape, np.uint8)
+    cv2.fillPoly(line, [cv2.boxPoints(((t.cx, t.cy), (t.w + mw, t.h + mh), -t.angle)).astype(np.int32)], 1)
+    img[line == 0], mask[line == 0] = img0[line == 0], mask0[line == 0]
 
 
 def _rotated_fit(target: list[int], want_w: float, want_h: float, angle: float,

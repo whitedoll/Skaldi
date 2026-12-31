@@ -16,6 +16,8 @@
 """
 from __future__ import annotations
 
+from typing import NamedTuple
+
 import cv2
 import numpy as np
 
@@ -150,3 +152,206 @@ def rotated_body(interior: np.ndarray, center: tuple[float, float], angle: float
         return None
     c = inv @ np.array([(rx1 + rx2) / 2, (ry1 + ry2) / 2, 1.0])
     return float(c[0] + x0), float(c[1] + y0), float(rx2 - rx1), float(ry2 - ry1)
+
+
+# ---- 기운 가로 글줄(핸드폰 화면의 채팅, 비스듬히 놓인 문서) ----------------------------
+
+LINE_MAX = 55            # 가로 글줄은 이 각도까지 잰다 (검산이 따로 있어 MAX_ANGLE 보다 넓게 본다)
+LINE_STEEP = 35          # 이보다 가파르면 투영이 뚜렷할 때만 믿는다 (세로로 쓴 손글씨 외침이 45° 로 잡혔다)
+LINE_ASPECT = 2.2        # 글줄 길이 / 글자 크기
+ROOM_TOL = 24            # 채팅 말풍선 바탕으로 볼 밝기 차이
+PEER_NEAR = 10           # 같은 화면의 확실한 이웃과 이만큼 안에서만 짧은 글의 각도를 찾는다
+
+
+class TiltedLines(NamedTuple):
+    """기운 가로 글줄: 기울기와, 원래 좌표의 중심, 세운 좌표의 폭·높이, 글자 크기(줄 높이), 줄 수."""
+    angle: float
+    cx: float
+    cy: float
+    w: float
+    h: float
+    glyph: float
+    lines: int
+    gain: float
+    fit: float
+
+
+def _glyph_ink(gray: np.ndarray, box: list[int]) -> np.ndarray | None:
+    """상자 안의 글자 획(0/1). 채팅 말풍선 테두리처럼 상자를 가로지르는 긴 선과 큰 면은 뺀다."""
+    H, W = gray.shape
+    x1, y1, x2, y2 = max(0, box[0]), max(0, box[1]), min(W, box[2]), min(H, box[3])
+    crop = gray[y1:y2, x1:x2]
+    if crop.size == 0 or min(crop.shape) < 16:
+        return None
+    k = int(np.clip(min(crop.shape) * 0.5, 15, 81)) | 1
+    m = (np.abs(crop.astype(np.int16) - cv2.medianBlur(crop, k)) > 40).astype(np.uint8)
+    n, lab, st, _ = cv2.connectedComponentsWithStats(m, connectivity=8)
+    h, w = m.shape
+    drop = np.zeros(n, bool)
+    for i in range(1, n):
+        bx, by, bw, bh, area = st[i]
+        edge = bx == 0 or by == 0 or bx + bw == w or by + bh == h
+        size = float(np.hypot(bw, bh))
+        thin = area < 0.12 * size * size
+        drop[i] = (bw > 0.75 * w and bh > 0.75 * h) or (thin and edge and size > 0.3 * min(w, h))
+    m[drop[lab]] = 0
+    return m
+
+
+def _trusted(t: TiltedLines, chars: int) -> bool:
+    """잰 글줄을 믿을 만한가. 결과 4320쪽 22715곳에서 통과한 31곳을 눈으로 보고 정했다(잘못 잡힌 3곳은 모두 손글씨 세로 외침)."""
+    if chars < 3 or t.w < LINE_ASPECT * t.glyph or t.h > 2.2 * t.lines * t.glyph:
+        return False
+    per = t.lines * t.w / t.glyph / chars             # 한 글자가 차지한 폭. 가로 글줄이면 1 안팎이다
+    if t.gain >= 1.9:
+        return t.fit >= 0.6 and 0.65 <= per <= 3
+    return abs(t.angle) <= LINE_STEEP and t.gain >= 1.4 and t.fit >= 0.72 and 0.65 <= per <= 2
+
+
+def tilted_lines(gray: np.ndarray, box: list[int], chars: int, near: float | None = None) -> TiltedLines | None:
+    """기운 가로 글줄을 잰다. 글줄이라 볼 근거가 모자라면 None. chars 는 읽은 글자 수(기호 제외).
+
+    near 를 주면 그 각도 둘레만 찾고 조건을 늦춘다: 'まだ' 처럼 짧아 혼자서는 확신할 수 없는 글을 같은 화면의
+    기운 이웃에 기대어 잰다.
+
+    text_angle 은 상자 안의 획을 모두 쓰므로, 기운 채팅 말풍선이 줄지어 있으면 상자 모서리에 걸친 테두리와
+    옆줄 글자에 흔들려 0 이 나온다. 여기서는 행 투영이 가장 날카로운 각도로 세운 뒤 줄을 나누고, 그 줄들을 감싸는
+    네모가 탐지 상자와 가장 잘 맞는 이어진 줄만 고른다. 맞는 묶음이 없으면 각도를 잘못 잰 것으로 본다."""
+    ink = _glyph_ink(gray, box)
+    if ink is None or int(ink.sum()) < 80:
+        return None
+    H0, W0 = ink.shape
+    s = min(1.0, 320 / max(H0, W0))
+    small = ink if s == 1 else (cv2.resize(ink * 255, None, fx=s, fy=s, interpolation=cv2.INTER_AREA) > 90).astype(np.uint8)
+    h, w = small.shape
+    ys, xs = np.nonzero(small)
+    if len(xs) < 60:
+        return None
+    x, y = xs - w / 2, ys - h / 2
+
+    def turned(a: float) -> tuple[np.ndarray, np.ndarray]:
+        """a° (반시계 +) 기운 점들을 세운 좌표."""
+        c, sn = np.cos(np.radians(a)), np.sin(np.radians(a))
+        return x * c - y * sn, x * sn + y * c
+
+    def sharp(v: np.ndarray) -> float:
+        b = np.bincount((v - v.min() + 0.5).astype(np.int32)).astype(np.float64)
+        return float((b * b).sum())
+
+    angs = np.arange(-LINE_MAX, LINE_MAX + 1)
+    sc = np.array([sharp(turned(a)[1]) for a in angs])
+    if near is not None:
+        sc[np.abs(angs - near) > PEER_NEAR] = 0
+    a = float(angs[int(sc.argmax())])
+    if not MIN_ANGLE <= abs(a) < LINE_MAX:
+        return None
+    gain = float(sc.max() / max(sharp(x), sharp(y), 1.0))
+    if gain < (1.4 if near is None else 1.0):
+        return None
+
+    u, v = turned(a)
+    v0 = v.min()
+    rows = np.bincount((v - v0 + 0.5).astype(np.int32))
+    on = np.concatenate([[False], rows > 0.12 * np.percentile(rows, 95), [False]])
+    edges = np.flatnonzero(on[1:] != on[:-1]).reshape(-1, 2)
+    runs = [(p, q) for p, q in edges if q - p >= 4]
+    c, sn = abs(np.cos(np.radians(a))), abs(np.sin(np.radians(a)))
+    found = []
+    for i in range(len(runs)):
+        for j in range(i, len(runs)):
+            top, bot = runs[i][0] + v0, runs[j][1] + v0
+            uu = u[(v >= top - 0.5) & (v <= bot)]
+            if len(uu) < 40:
+                continue
+            lo, hi = np.percentile(uu, 0.3), np.percentile(uu, 99.7)
+            lw, lh = hi - lo, bot - top
+            mu, mv = (lo + hi) / 2, (top + bot) / 2
+            ca, sa = np.cos(np.radians(a)), np.sin(np.radians(a))
+            mx, my = mu * ca + mv * sa, -mu * sa + mv * ca      # 세운 좌표 → 원래 좌표
+            bw, bh = lw * c + lh * sn, lw * sn + lh * c
+            ix = min(mx + bw / 2, w / 2) - max(mx - bw / 2, -w / 2)
+            iy = min(my + bh / 2, h / 2) - max(my - bh / 2, -h / 2)
+            inter = max(0.0, ix) * max(0.0, iy)
+            fit = inter / (bw * bh + w * h - inter)
+            found.append((fit, mx, my, lw, lh, [q - p for p, q in runs[i:j + 1]]))
+    if not found:
+        return None
+    ox, oy = max(0, box[0]), max(0, box[1])
+
+    def lines(f: tuple) -> TiltedLines:
+        fit, mx, my, lw, lh, heights = f
+        glyph = float(max(heights))
+        n = sum(1 for q in heights if q >= 0.5 * glyph)
+        return TiltedLines(a, float(mx + w / 2) / s + ox, float(my + h / 2) / s + oy, float(lw) / s, float(lh) / s,
+                           glyph / s, n, gain, float(fit))
+
+    top = max(found, key=lambda f: f[0])
+    best = lines(top)
+    if near is not None:
+        return best if best.fit >= 0.6 and best.w >= 1.3 * best.glyph and best.h <= 2.2 * best.lines * best.glyph else None
+    # 맞는 정도가 거의 같으면 줄을 더 많이 담은 쪽을 먼저 본다. 짧은 둘째 줄을 빠뜨리면 그 글자가 지워지지 않고 남는다
+    more = lines(max((f for f in found if f[0] >= top[0] - 0.04), key=lambda f: f[4]))
+    return next((t for t in (more, best) if _trusted(t, chars)), None)
+
+
+def page_tilts(gray: np.ndarray, boxes: dict[int, tuple[list[int], int]]) -> dict[int, TiltedLines]:
+    """영역마다 기운 가로 글줄을 잰다. {열쇠: 글줄}. boxes 는 {열쇠: (글자 상자, 글자 수)}.
+
+    혼자서 확실한 글을 먼저 정하고, 나머지는 가까운(상자 긴 변의 1.5 배 안) 확실한 글의 각도에 기대어 다시 잰다."""
+    sure = {k: t for k, (b, n) in boxes.items() if (t := tilted_lines(gray, b, n))}
+    out = dict(sure)
+    for k, (b, n) in boxes.items():
+        if k in sure or n < 2:
+            continue
+        reach = 1.5 * max(b[2] - b[0], b[3] - b[1])
+        near = []
+        for j, t in sure.items():
+            o = boxes[j][0]
+            gap = float(np.hypot(max(0, o[0] - b[2], b[0] - o[2]), max(0, o[1] - b[3], b[1] - o[3])))
+            if gap <= reach:
+                near.append((gap, t.angle))
+        if near and (t := tilted_lines(gray, b, n, near=min(near)[1])):
+            out[k] = t
+    return out
+
+
+def line_room(cleaned: np.ndarray, box: list[int], t: TiltedLines, inset: float) -> tuple[float, float] | None:
+    """글줄 중심을 그대로 두고 글이 놓인 바탕(채팅 말풍선)에서 쓸 수 있는 (폭, 높이). 닫힌 바탕이 아니면 None.
+
+    글을 지운 그림에서 글줄 한가운데와 비슷한 밝기로 이어진 자리를 바탕으로 본다. 그 자리가 둘레까지 새면
+    말풍선이 아니다. 가운데 줄기의 폭과 가운데 토막의 높이를 재고, 중심에서 가까운 쪽의 두 배를 쓴다."""
+    H, W = cleaned.shape
+    px, py = int(0.4 * (box[2] - box[0])), int(0.4 * (box[3] - box[1]))
+    x0, y0, x1, y1 = max(0, box[0] - px), max(0, box[1] - py), min(W, box[2] + px), min(H, box[3] + py)
+    sub = cv2.medianBlur(cleaned[y0:y1, x0:x1], 5)
+    cx, cy = t.cx - x0, t.cy - y0
+    # 글줄 자리(세운 네모)의 가운데값을 바탕 밝기로 본다
+    line = np.zeros(sub.shape, np.uint8)
+    cv2.fillPoly(line, [cv2.boxPoints(((cx, cy), (t.w, t.h), -t.angle)).astype(np.int32)], 1)
+    if not line.any():
+        return None
+    base = float(np.median(sub[line > 0]))
+    same = (np.abs(sub.astype(np.float32) - base) <= ROOM_TOL).astype(np.uint8)
+    _, lab = cv2.connectedComponents(same, connectivity=4)
+    ids = np.bincount(lab[(line > 0) & (same > 0)])
+    if len(ids) < 2:
+        return None
+    room = (lab == int(ids[1:].argmax()) + 1).astype(np.uint8)
+    # 페이지 가장자리에 잘린 말풍선은 새는 것이 아니다
+    sides = [(room[0], y0 > 0), (room[-1], y1 < H), (room[:, 0], x0 > 0), (room[:, -1], x1 < W)]
+    if any(inner and side.any() for side, inner in sides):
+        return None
+    rot, _ = _rotate_about(room, (cx, cy), t.angle)
+    m = rot.shape[0] // 2
+
+    def reach(free: np.ndarray) -> float:
+        """가운데에서 양쪽으로 이어진 칸 가운데 짧은 쪽의 두 배."""
+        stop = np.flatnonzero(~free)
+        lo, hi = stop[stop < m], stop[stop >= m]
+        return 2.0 * min(m - (lo[-1] + 1 if len(lo) else 0), (hi[0] if len(hi) else len(free)) - m)
+
+    hh, hw = max(2, int(t.h * 0.4)), max(2, int(t.w * 0.25))
+    w = reach(rot[m - hh:m + hh].mean(0) > 0.9) * (1 - inset)
+    h = reach(rot[:, m - hw:m + hw].mean(1) > 0.9) * (1 - inset)
+    # 원문보다 지나치게 커지면 화면의 다른 글과 크기가 따로 논다
+    return float(max(t.w, min(w, 1.5 * t.w))), float(max(t.h, min(h, t.h + 1.2 * t.glyph)))
