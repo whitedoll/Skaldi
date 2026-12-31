@@ -43,6 +43,15 @@ def fill_pinholes(stroke_m: Image.Image, fill_m: Image.Image, size: int) -> Imag
     return Image.fromarray(out)
 
 
+# 말줄임표뿐인 대사('...', '......!')
+_DOTS_ONLY = re.compile(r"(?=.*\.\.)[.\s!?~♥♡❤♪]+")
+DOTS_GROW = 1.6             # 이런 대사는 같은 쪽 대사 크기의 이 배로 그린다. 같은 크기로는 점이 작아 빈 말풍선처럼 보인다
+
+
+def dots_only(text: str) -> bool:
+    return bool(_DOTS_ONLY.fullmatch(text))
+
+
 class PillowRenderer:
     name = "pillow"
 
@@ -124,6 +133,8 @@ class PillowRenderer:
             cap = caps.get(r.group) if r.group is not None else free.get(id(r))
             if id(r) in bubble:
                 cap = bubble[id(r)] if cap is None else min(cap, bubble[id(r)])
+            if dots_only(r.text_ko):                # 이웃 대사와 크기를 맞추면 다시 작아진다
+                cap = None
             self._draw_region(img, r, page, base, minimum, cap=cap)
         return img
 
@@ -190,7 +201,7 @@ class PillowRenderer:
         free = [r for r in todo if r.kind == "free_text"
                 and (r.category in ("dialogue", "narration") or r.dashed or r.category == "label" and is_vertical_block(r.box)
                      and r.w() > 0.035 * page.width and len(r.text_ja) >= 16)
-                and not (r.angle and r.rot_box)]
+                and not (r.angle and r.rot_box) and not dots_only(r.text_ko)]
         rc = self.cfg.render
         # 글꼴이 다르면 폭도 다르므로 글꼴마다 재야 하지만, 자리는 한 번에 정해야 서로 비킨다. 폭은 기본 글꼴로 재고
         # 글꼴이 다른 글은 예전 방식으로 둔다
@@ -242,7 +253,8 @@ class PillowRenderer:
         원문은 같은 크기인데 번역문은 글 양에 따라 제각각이 된다(test02 319쪽: 긴 나레이션은 작게, 짧은
         대사는 크게). 묶음 안에서 가장 작게 들어가는 크기를 모두의 상한으로 한다. 다만 원문 크기의
         free_group_floor 배 밑으로는 끌어내리지 않는다 — 한 곳이 유난히 좁다고 전부 작아지면 안 된다."""
-        items = sorted((r for r in todo if r.writing == "hcols" and r.glyph_px and r.group is None),
+        items = sorted((r for r in todo if r.writing == "hcols" and r.glyph_px and r.group is None
+                        and not dots_only(r.text_ko)),
                        key=lambda r: r.glyph_px)
         clusters: list[list[Region]] = []
         for r in items:
@@ -284,7 +296,7 @@ class PillowRenderer:
             return {}
         sized = []
         for r in todo:
-            if r.kind != "bubble_text" or r.category != "dialogue":
+            if r.kind != "bubble_text" or r.category != "dialogue" or dots_only(r.text_ko):
                 continue
             cols, g = measure(original, r.box)
             if cols:
@@ -325,12 +337,16 @@ class PillowRenderer:
         조각 크기(g)의 1.1 배를 넘지 않게 묶는다.
 
         글자가 너무 짧아 못 재는 영역('응!')은 같은 페이지의 중앙값을 쓴다. 혼자 페이지 기준값을
-        쓰면 옆 말풍선과 크기가 따로 논다."""
+        쓰면 옆 말풍선과 크기가 따로 논다. 말줄임표뿐인 대사도 중앙값을 쓴다. 점을 글자로 알고 재면 3px 로
+        잡혀 높이 2000px 쪽에 6px 짜리 점이 찍혔다(Asaka 4쪽)."""
         if not self.cfg.render.match_size:
             for r in todo:
                 r.src_font_size = None
             return
         for r in todo:
+            if dots_only(r.text_ko):
+                r.src_font_size = None
+                continue
             size = None
             if original is not None and is_vertical_block(r.box):
                 cols, g = measure(original, r.box)
@@ -347,7 +363,7 @@ class PillowRenderer:
         fallback = measured[len(measured) // 2]
         for r in todo:
             if not r.src_font_size:
-                r.src_font_size = min(fallback, min(max(10, r.w()), max(10, r.h())))
+                r.src_font_size = fallback if dots_only(r.text_ko) else min(fallback, min(max(10, r.w()), max(10, r.h())))
 
     def _base_for(self, r: Region, page_base: int) -> int:
         """이 영역의 기준 글자 크기. 원문을 잰 값이 있으면 그것을 쓴다(판형에 휘둘리지 않는다).
@@ -372,7 +388,7 @@ class PillowRenderer:
         floors: dict[int, int] = {}
         scratch = Image.new("RGB", (page.width, page.height))
         for r in page.regions:
-            if r.group is None or not r.render or not r.text_ko.strip():
+            if r.group is None or not r.render or not r.text_ko.strip() or dots_only(r.text_ko):
                 continue
             self._draw_region(scratch, r, page, base, minimum)
             if r.font_size:
@@ -398,6 +414,16 @@ class PillowRenderer:
             df.text((x, cy), chunk, font=f, fill=255)
             x += df.textlength(chunk, font=f)
         return x
+
+    def _fit_dots(self, text: str, font_path: str, box_w: int, box_h: int, target: int) -> tuple[int, str]:
+        """말줄임표뿐인 대사의 (크기, 그릴 글). 한 줄로 쓰고, 점이 많아 좁은 자리에서 작아지면 점 셋으로 줄여 크게 쓴다."""
+        def fitted(t: str) -> int:
+            w = text_width(t, font_path, 100, self.fallback_path)
+            return max(6, min(target, int(100 * box_w / w), box_h))
+
+        text = " ".join(text.split())
+        size, short = fitted(text), re.sub(r"\.{4,}", "...", text)
+        return (size, text) if size >= target else (fitted(short), short)
 
     def _draw_region(self, img: Image.Image, r: Region, page: Page, base: int, minimum: int,
                      cap: int | None = None) -> None:
@@ -428,12 +454,18 @@ class PillowRenderer:
                 word_min = max(page_min, int(r.src_font_size * rc.word_src_ratio * fscale))
         if cap:                                     # 같은 묶음(겹친 말풍선)의 글자 크기를 맞춘다
             base = max(minimum, min(base, cap))
-        if r.poly and r.writing == "auto" and self._draw_poly(img, r, font_path, base, minimum, ratio,
-                                                              fill, stroke_fill):
+        dots = dots_only(r.text_ko)
+        if not dots and r.poly and r.writing == "auto" and self._draw_poly(img, r, font_path, base, minimum,
+                                                                           ratio, fill, stroke_fill):
             return
 
-        size, lines, overflow = fit_text(r.text_ko, font_path, box_w, box_h, base, minimum,
-                                         rc.line_spacing, fallback=self.fallback_path, word_minimum=word_min)
+        if dots:
+            size, line = self._fit_dots(r.text_ko, font_path, box_w, box_h,
+                                         int(min(base * DOTS_GROW, page.height * rc.font_ratio * 2 * fscale)))
+            lines, overflow = [line], False
+        else:
+            size, lines, overflow = fit_text(r.text_ko, font_path, box_w, box_h, base, minimum,
+                                             rc.line_spacing, fallback=self.fallback_path, word_minimum=word_min)
         r.font_size, r.overflow = size, overflow
         outline_w = max(1, round(size * ratio)) if ratio > 0 else 0
 
@@ -452,6 +484,9 @@ class PillowRenderer:
         fill_m = Image.new("L", (W, H), 0)
         mx, my = W / 2, H / 2                       # 마스크 중심 = 페이지의 (cx, cy)
         top = my - line_h * len(lines) / 2
+        if dots:                                    # 점은 글줄 바닥에 붙어 있어 줄로 맞추면 말풍선 아래로 처진다
+            ink = font(font_path, S).getbbox(lines[0])
+            top = my - (ink[1] + ink[3]) / 2
         for i, (line, lw) in enumerate(zip(lines, widths)):
             self._glyph_masks(stroke_m, fill_m, mx - lw / 2, top + i * line_h, line, font_path, S, ow)
 
