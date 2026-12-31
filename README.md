@@ -3,7 +3,7 @@
 일본어 만화를 **한국어로 식자까지 끝낸 이미지**로 바꿔 주는 개인용 도구. 폴더나 zip을 넣으면 번역된 폴더·zip이 나온다.
 
 - 말풍선을 찾아 원문을 지우고, 번역문을 원문과 비슷한 글꼴·크기로 그려 넣는다.
-- 번역은 내 컴퓨터의 Ollama 모델로 한다(인터넷에 원고를 보내지 않는다).
+- 번역은 내 컴퓨터의 Ollama 모델로 한다(인터넷에 원고를 보내지 않는다). 원하면 [외부 모델](#외부-모델로-번역)(Claude·Codex·Antigravity)에 맡길 수도 있다.
 - 효과음과 뜻 없는 신음은 건드리지 않고 원본 그림을 남긴다.
 - 결과가 마음에 안 들면 **검수 화면**에서 번역문만 고치고 그 페이지만 다시 그릴 수 있다.
 
@@ -14,35 +14,43 @@
 | | 내용 |
 |---|---|
 | 그래픽카드 | NVIDIA, VRAM 12GB 이상 권장 (RTX 3080 Ti 12GB에서 개발·실측) |
-| 저장 공간 | 약 20GB (번역 모델 15.4GB + 나머지 모델 1.9GB + 파이썬 패키지) |
-| 메모리 | 32GB에서 실측. VRAM 12GB면 번역 모델 약 6GB가 일반 메모리로 넘친다. 모자라면 `config.yaml` 의 `llm` 에 적힌 2비트 모델(11GB)로 바꾼다 |
-| [Ollama](https://ollama.com/download) | 번역·분류용. 설치 후 실행 중이어야 한다 |
+| 저장 공간 | 약 30GB (번역 모델 15.4GB + 예비 번역 모델 7.6GB + 나머지 모델 1.3GB + 파이썬 패키지 4.7GB). 외부 모델로 번역하면 약 6GB |
+| 메모리 | 32GB에서 실측. VRAM 12GB면 번역 모델 약 6GB가 일반 메모리로 넘친다. 모자라면 `config.yaml` 의 `llm` 에 적힌 2비트 모델(11GB)로 바꾸거나 외부 모델로 번역한다 |
+| [Ollama](https://ollama.com/download) | 번역·분류용. 없으면 설치 스크립트가 깔고 켠다. 번역할 때 실행 중이어야 한다. 외부 모델로 번역하면 필요 없다 |
 | 윈도우 | 아래 설치 스크립트는 Windows PowerShell 기준. macOS·Linux는 [수동 설치](#수동-설치) 참고 |
 
 ## 설치
 
-PowerShell을 열고 프로젝트 폴더에서 한 줄이면 된다.
+1. [ZIP 내려받기](https://github.com/whitedoll/Skaldi/archive/refs/heads/main.zip) (또는 `git clone https://github.com/whitedoll/Skaldi.git`)
+2. 압축을 풀고 폴더 안의 **`install.bat` 을 두 번 누른다.**
+3. 끝나면 바탕 화면의 **Skaldi** 를 두 번 눌러 연다.
+
+"Windows의 PC 보호" 창이 뜨면 '추가 정보 → 실행'을 누른다. 설치 중에 윈도우가 권한을 물을 수 있다. 끊기거나 실패하면 `install.bat` 을 다시 누르면 된다. 이미 된 것은 건너뛴다.
+
+`install.bat` 은 순서대로 이런 일을 한다.
+
+1. 그래픽카드·메모리·빈 공간 확인
+2. Visual C++ 런타임과 WebView2가 없으면 winget으로 설치
+3. `uv`(파이썬 환경 관리자)가 없으면 설치하고, 파이썬과 패키지를 `.venv` 에 설치
+4. 번역을 내 PC에서 할지, 이 PC에 깔린 외부 CLI(Claude·Codex·Antigravity)에 맡길지 번호로 고르기. 외부 모델을 고르면 짧은 대사로 로그인까지 확인하고 5번을 건너뛴다
+5. Ollama가 없으면 winget으로 설치하고, `config.yaml` 에 적힌 번역 모델 내려받기 (약 23GB)
+6. 탐지·글자 판독·분할·지우기 모델 내려받기 (약 1.3GB)
+7. GPU와 번역 모델이 제대로 보이는지 점검
+8. 바탕 화면에 바로가기 만들기 (폴더를 옮겼으면 `install.bat` 을 다시 누른다)
+
+winget으로 까는 프로그램은 각 프로그램의 약관에 동의한 것으로 하고 설치한다.
+
+> **상업적으로 쓰려면 먼저 확인할 것.** 기본으로 켜져 있는 분할 모델(koharu)은 학술·비상업 조건의 자료(Manga109)로, 글자 판독 모델(Hayai·CharSpot)은 비상업 조건의 자료가 섞인 데이터로 학습됐다. 상업 용도라면 `config.yaml` 의 `layout.enabled` 를 `false` 로, `ocr.backend` 를 `llm` 으로 바꾼다(글자 판독이 느려지고 부정확해진다). 얼굴 찾기 모델은 AGPL-3.0 이 걸릴 수 있으니 `render.avoid_faces` 도 `false` 로 둔다. 모델별 조건은 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)에 있다.
+
+선택 옵션(명령 창에서):
 
 ```bash
-powershell -ExecutionPolicy Bypass -File scripts\setup.ps1
-```
-
-이 스크립트가 순서대로 해 준다.
-
-1. `uv`(파이썬 환경 관리자)가 없으면 설치
-2. `uv sync` 로 파이썬 패키지 설치 (GUI 포함)
-3. `config.yaml` 에 적힌 Ollama 모델 내려받기 (약 12GB, 이미 있으면 건너뜀)
-4. 탐지·OCR·분할·LaMa 모델과 글꼴 내려받기 (약 2.0GB)
-5. GPU와 Ollama가 제대로 보이는지 점검
-
-> **상업적으로 쓰려면 먼저 확인할 것.** 기본으로 켜져 있는 분할 모델(koharu)은 학술·비상업 조건의 자료(Manga109)로, 글자 판독 모델(Hayai·CharSpot)은 비상업 조건의 자료가 섞인 데이터로 학습됐다. 상업 용도라면 `config.yaml` 의 `layout.enabled` 를 `false` 로, `ocr.backend` 를 `llm` 으로 바꾼다(글자 판독이 느려지고 부정확해진다). 모델별 조건은 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)에 있다.
-
-선택 옵션:
-
-```bash
-powershell -ExecutionPolicy Bypass -File scripts\setup.ps1 -SkipOllama   # 번역 모델은 나중에
-powershell -ExecutionPolicy Bypass -File scripts\setup.ps1 -Gemini       # Gemini 번역 백엔드도 설치
-powershell -ExecutionPolicy Bypass -File scripts\setup.ps1 -Anytext      # AnyText 렌더러(비교용)까지
+.\install.bat -Translator local    # 번역 모델을 묻지 않고 내 PC 로
+.\install.bat -Translator sonnet   # 묻지 않고 외부 모델로 (codex:…, agy:… 도 된다)
+.\install.bat -SkipOllama   # Ollama 와 번역 모델은 나중에
+.\install.bat -NoShortcut   # 바탕 화면 바로가기를 만들지 않기
+.\install.bat -Gemini       # Gemini 번역 백엔드도 설치
+.\install.bat -Anytext      # AnyText 렌더러(비교용)까지
 ```
 
 설치가 끝난 뒤 환경만 다시 점검하려면:
@@ -61,13 +69,29 @@ sudo apt install libnss3 libxkbfile1 libasound2t64 libegl1 libgl1 libxcb-cursor0
 uv sync                                        # 파이썬 패키지 (GUI 포함)
 uv sync --extra gemini --extra anytext         # 선택 기능까지
 ollama pull hf.co/unsloth/gemma-4-26B-A4B-it-qat-GGUF:UD-Q4_K_XL   # 번역·분류 모델
-uv run python scripts/download_models.py       # 탐지·OCR·분할·LaMa·글꼴
+uv run python scripts/download_models.py       # 탐지·OCR·분할·얼굴·LaMa·글꼴
 uv run python scripts/download_models.py --anytext   # AnyText 가중치까지 (약 2GB)
 uv run python scripts/setup_check.py           # 점검
 ```
 
 번역이 안 된 대사는 같은 모델에 하나씩 다시 묻는다. 그래도 안 된 것만 `config.yaml` 의 `llm.translate_fallbacks`(기본 gemma4:12b)에 묻는다. 없어도 돌아간다. 다른 모델을 부르면 GPU 에 올리고 내리느라 한 번에 약 16초가 든다.
 </details>
+
+## 외부 모델로 번역
+
+gemma4와 Ollama 없이, 구독 중인 AI의 CLI로 번역할 수 있다. 글자 찾기·판독·지우기·그리기는 그대로 내 PC에서 한다.
+
+1. [Claude Code](https://claude.com/claude-code), [Codex CLI](https://developers.openai.com/codex/cli), [Antigravity](https://antigravity.google) 가운데 하나를 설치하고 로그인한다.
+2. 아래 셋 중 편한 방법으로 모델을 고른다. 깔린 CLI는 프로그램이 찾아 목록에 넣는다.
+   - 설치할 때, 또는 나중에 `uv run python scripts/choose_translator.py`
+   - GUI 실행 탭의 '번역 모델'(그 실행에만 적용)
+   - 명령줄 `--translate-model sonnet` (`codex:모델`, `agy:모델`, 되돌리려면 `local`)
+
+- **대사 글이 그 회사로 전송된다.** 페이지 그림은 보내지 않는다. 다만 `review.send` 를 `page` 나 `auto` 로 바꿨다면 앞장을 가리는 데 앞 8장의 그림을 보낼 수 있다.
+- 구독 사용량을 쓴다. 장당 1~2번 부르고, sonnet으로 세 장에 약 $0.10(API 정가 기준)이 들었다.
+- 성인물은 거부되거나 약관에 걸릴 수 있다. 번역을 거부한 대사는 원문으로 남는다(JSON의 `refused`).
+- 한도에 걸리면 GUI에서는 '한도에 걸리면 풀릴 때까지 기다렸다 이어서'가 켜져 있을 때 기다렸다 이어 간다(CLI는 `--claude-wait`). 꺼져 있으면 원문이 남은 책을 내보내지 않고 멈춘다.
+- 손글씨는 gemma4가 있으면 gemma4가, 없으면 원문의 굵기·기울기를 잰 값만으로 그린다.
 
 ## 써 보기
 
@@ -102,6 +126,7 @@ uv run python -m skaldi a.zip b.zip      # 여러 개를 한 번에 (모델은 �
 | 옵션 | 쓰임 |
 |---|---|
 | `--files 08.webp 09.webp` | 그 파일만 처리 (표지 건너뛰기도 자동으로 꺼진다) |
+| `--translate-model 모델` | 번역을 맡길 모델. `local` 또는 외부 CLI 모델(`sonnet`, `codex:…`, `agy:…`) |
 | `--rerender` | 모델을 돌리지 않고 저장된 JSON으로 다시 그리기만 (`--debug` 로 남긴 작업 폴더가 필요) |
 | `--force` | JSON이 있어도 처음부터 다시 분석 |
 | `--out-root D:/결과` | 저장 폴더 지정 → `D:/결과/<이름>_ko/` |
@@ -319,6 +344,7 @@ uv run python -m skaldi "book.zip" --config config_book.yaml
 
 | 증상 | 확인할 것 |
 |---|---|
+| 외부 모델 번역이 멈춘다 | 로그에 이유가 나온다. CLI를 한 번 실행해 로그인했는지, 사용 한도가 남았는지 확인 → `uv run python scripts/choose_translator.py` |
 | 번역이 시작되지 않는다 | Ollama가 실행 중인지, 모델을 받았는지 → `uv run python scripts/setup_check.py` |
 | 너무 느리다 | GPU를 못 잡은 경우가 많다. 위 점검에서 GPU 이름이 보이는지 확인 |
 | 글자가 일본어로 남아 있다 | 효과음·신음·읽기 실패로 **일부러 원본을 남긴 것**이다. JSON의 `notes` 에 이유가 적힌다. 번역시키려면 검수 탭에서 `category` 를 `dialogue` 로 바꾸고 `render` 를 켠다 |

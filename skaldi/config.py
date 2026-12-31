@@ -59,6 +59,22 @@ class LlmCfg(BaseModel):
     page_long_side: int = 1536
     gemini_model: str = "gemini-2.5-flash"
     gemini_api_key_env: str = "GEMINI_API_KEY"
+    # 번역을 맡길 외부 CLI 모델(sonnet, codex:…, agy:… 꼴. review.model 과 같다). 비우면 backend 를 따른다.
+    # 적으면 Ollama·gemma4 가 없어도 된다. 대사 글만 보내고 페이지 그림은 보내지 않는다(앞장 판정만 review.send 를 따른다)
+    external_model: str = ""
+    external_effort: str = "low"        # 생각 정도(low | medium | high). 빈 값이면 CLI 기본
+
+    @field_validator("external_model")
+    @classmethod
+    def _local_is_empty(cls, v: str) -> str:
+        return "" if v.strip().lower() in ("local", "로컬") else v.strip()
+
+    @property
+    def text_model(self) -> str:
+        """글만 다루는 일(번역·이름표·효과음 가리기)에 쓰는 모델 이름."""
+        if self.external_model:
+            return self.external_model
+        return self.gemini_model if self.backend == "gemini" else self.translate_model
 
 
 class TranslateCfg(BaseModel):

@@ -1,7 +1,7 @@
 """로컬 모델·코드·폰트를 미리 내려받는다 (파이프라인은 없으면 자동으로 받지만, 미리 받아 두면 빠르다).
 
-  python scripts/download_models.py            # 탐지기, OCR(Hayai·CharSpot), 분할 모델, LaMa, 폰트, AnyText 코드
-  python scripts/download_models.py --anytext  # AnyText 가중치까지 (약 2GB)
+  python scripts/download_models.py            # 탐지기, OCR(Hayai·CharSpot), 분할 모델, 얼굴 찾기, LaMa, 폰트
+  python scripts/download_models.py --anytext  # AnyText 코드와 가중치까지 (약 2GB)
 """
 from __future__ import annotations
 
@@ -62,6 +62,12 @@ def main() -> None:
 
         moji_model_path(cfg)                            # 약 122MB
 
+    if cfg.render.avoid_faces:
+        print("[얼굴 찾기]")
+        from skaldi.faces import face_model_path
+
+        face_model_path(cfg)                            # 약 45MB
+
     print("[LaMa]")
     if cfg.erase.lama_model == "big_lama":
         from simple_lama_inpainting import SimpleLama
@@ -72,14 +78,14 @@ def main() -> None:
 
         weights_path(models, cfg.erase.lama_repo)       # dreMaz/AnimeMangaInpainting (약 205MB)
 
-    print("[AnyText 코드]")
-    code = models / "anytext_code"
-    for f in ANYTEXT_CODE_FILES:
-        fetch(f"{ANYTEXT_CODE_BASE}/{f}", code / f)
-    for f in ANYTEXT_OCR_FILES:
-        fetch(f"{ANYTEXT_CODE_BASE}/ocr_recog/{f}", code / "ocr_recog" / f)
-
     if args.anytext:
+        print("[AnyText 코드]")
+        code = models / "anytext_code"
+        for f in ANYTEXT_CODE_FILES:
+            fetch(f"{ANYTEXT_CODE_BASE}/{f}", code / f)
+        for f in ANYTEXT_OCR_FILES:
+            fetch(f"{ANYTEXT_CODE_BASE}/ocr_recog/{f}", code / "ocr_recog" / f)
+
         print("[AnyText 가중치]")
         snapshot_download(cfg.anytext.controlnet_repo, allow_patterns=["*.json", "*fp16*"])
         snapshot_download(cfg.anytext.repo, allow_patterns=["*.json", "*.txt", "*.py", "*fp16*",

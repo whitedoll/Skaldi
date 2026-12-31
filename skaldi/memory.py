@@ -100,10 +100,10 @@ class StoryMemory:
         self._asked |= new
         try:
             data = client.chat_json(
-                self.cfg.llm.translate_model,
+                self.cfg.llm.text_model,
                 "아래는 만화 대사다. 대사에 나오는 인물의 이름만 적어라. ja=원문 이름(さん·くん·様 같은 호칭은 뺀다), "
                 "ko=한국어 표기(음역). 직업·신분·관계를 부르는 말(勇者, 司祭, 店長, 彼氏)은 이름이 아니니 넣지 말라. "
-                "이름이 없으면 빈 목록.\n\n" + text[:3000],
+                "이름이 없으면 people 을 빈 목록으로.\n\n" + text[:3000],
                 schema=_SCHEMA, system="일본 만화 대사를 읽고 인물 이름표를 만든다. JSON으로만 답하라.",
                 num_ctx=8192, num_predict=500)
         except Exception:  # noqa: BLE001  (이름표는 없어도 번역은 된다)

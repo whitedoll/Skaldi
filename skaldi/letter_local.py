@@ -325,8 +325,9 @@ def _white_outline(arr: np.ndarray, box: list[int]) -> bool:
 
 
 def design(cfg: Config, src: Path, original: Image.Image, rs: list[Region], log=print,
-           layout: list[dict] | None = None) -> tuple[str | None, list[dict[str, Any]], str]:
-    """lettering.design 의 로컬 판. layout 은 원문 글씨를 재는 데 쓴다. (SVG 또는 None, 호출별 토큰, 오류)."""
+           layout: list[dict] | None = None, measured: bool = False) -> tuple[str | None, list[dict[str, Any]], str]:
+    """lettering.design 의 로컬 판. layout 은 원문 글씨를 재는 데 쓴다. (SVG 또는 None, 호출별 토큰, 오류).
+    measured 면 모델을 부르지 않는다. 굵기·줄 방향·기울기는 어차피 원문을 재서 맞추므로 글자마다의 크기 차이만 없어진다."""
     from .review import _call_ollama, usage_line
 
     w, h = original.size
@@ -352,10 +353,14 @@ def design(cfg: Config, src: Path, original: Image.Image, rs: list[Region], log=
             "bold": {"type": "boolean"}, "outline": {"type": "string", "enum": ["", "#ffffff"]},
             "pos": {"type": "array", "minItems": len(c), "maxItems": len(c), "items": {
                 "type": "array", "minItems": 2, "maxItems": 2, "items": {"type": "integer"}}}}} for i, c in us.items()}
-        rules = _RULES.format(chars="\n".join(f"r{i} ({len(c)}개): {' '.join(u for u, _ in c)}" for i, c in us.items()))
-        content = LT.request(cfg, original, None, part, files, rules=rules)
-        data, usage, err = _call_ollama(local, content, {"type": "object", "required": list(props), "properties": props},
-                                        timeout=rc.timeout, page=src.name, stage=STAGE)
+        if measured:
+            usage, err = {}, ""
+            data = {f"r{i}": {"bold": False, "outline": "", "pos": [[100, 0]] * len(c)} for i, c in us.items()}
+        else:
+            rules = _RULES.format(chars="\n".join(f"r{i} ({len(c)}개): {' '.join(u for u, _ in c)}" for i, c in us.items()))
+            content = LT.request(cfg, original, None, part, files, rules=rules)
+            data, usage, err = _call_ollama(local, content, {"type": "object", "required": list(props), "properties": props},
+                                            timeout=rc.timeout, page=src.name, stage=STAGE)
         if usage:
             usages.append(usage)
             log(usage_line(usage, STAGE) if "input" in usage else STAGE)
@@ -422,7 +427,7 @@ def ask_sounds(cfg: Config, client, pages: list[Page]) -> None:
             r.sound = False                               # 신음·웃음은 물을 것도 없다
         else:
             todo.append(r)
-    model = cfg.llm.gemini_model if cfg.llm.backend == "gemini" else cfg.llm.translate_model
+    model = cfg.llm.text_model
     for n in range(0, len(todo), 20):
         part = todo[n:n + 20]
         keys = [f"id{i}" for i in range(len(part))]

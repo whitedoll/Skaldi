@@ -79,9 +79,14 @@ def _list_agy(exe: str, cwd: Path) -> list[tuple[str, str]]:
     return [] if rc else [(name.strip(), slug.strip()) for slug, name in rows]
 
 
-def list_models(cfg: Config) -> list[tuple[str, str]]:
-    """검수 모델로 고를 수 있는 것 [(화면에 보일 이름, 설정에 적을 이름)]. Codex·Antigravity 는 깔린 CLI 에 직접 묻는다
-    (약 5초). 안 깔렸거나 로그인하지 않았으면 그 회사 것만 빠진다."""
+def installed(cfg: Config) -> list[str]:
+    """이 PC 에 깔린 외부 CLI: claude, codex, agy 가운데 찾은 것."""
+    return [p for p in ("claude", "codex", "agy") if shutil.which(command(cfg, p))]
+
+
+def list_models(cfg: Config, only_installed: bool = False) -> list[tuple[str, str]]:
+    """검수·번역 모델로 고를 수 있는 것 [(화면에 보일 이름, 설정에 적을 이름)]. Codex·Antigravity 는 깔린 CLI 에 직접 묻는다
+    (약 5초). 안 깔렸거나 로그인하지 않았으면 그 회사 것만 빠진다. only_installed 면 Claude 도 깔렸을 때만 넣는다."""
     def ask(job) -> list[tuple[str, str]]:
         prov, lister = job
         exe = shutil.which(command(cfg, prov))
@@ -95,7 +100,8 @@ def list_models(cfg: Config) -> list[tuple[str, str]]:
 
     with ThreadPoolExecutor(2) as pool:
         found = list(pool.map(ask, [("codex", _list_codex), ("agy", _list_agy)]))
-    return [(f"Claude · {m}", m) for m in CLAUDE_MODELS] + [x for part in found for x in part]
+    claude = [] if only_installed and "claude" not in installed(cfg) else CLAUDE_MODELS
+    return [(f"Claude · {m}", m) for m in claude] + [x for part in found for x in part]
 
 
 # ---------------------------------------------------------------- 답 형식(JSON 스키마)

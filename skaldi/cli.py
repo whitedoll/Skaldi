@@ -69,6 +69,9 @@ def main(argv: list[str] | None = None) -> int:
                     help="모델을 돌리지 않고 JSON으로 다시 그림 (--debug 로 남겨 둔 작업 폴더가 있어야 한다)")
     ap.add_argument("--force", action="store_true", help="JSON이 있어도 다시 분석")
     ap.add_argument("--backend", choices=["ollama", "gemini"], default=None, help="번역 백엔드 덮어쓰기")
+    ap.add_argument("--translate-model", default=None,
+                    help="번역을 맡길 모델. local(로컬 gemma4) 또는 --review-model 과 같은 꼴의 외부 CLI 모델"
+                         "(sonnet, codex:…, agy:…). 대사가 그 회사로 전송된다. 주지 않으면 llm.external_model")
     ap.add_argument("--ocr", choices=["hayai", "llm"], default=None, help="OCR 백엔드 덮어쓰기")
     ap.add_argument("--files", nargs="*", default=None, help="입력 폴더 안에서 처리할 파일명")
     ap.add_argument("--config", type=Path, default=None, help="config.yaml 경로")
@@ -125,7 +128,9 @@ def main(argv: list[str] | None = None) -> int:
 
     cfg = load_config(args.config)
     if args.backend:
-        cfg.llm.backend = args.backend
+        cfg.llm.backend, cfg.llm.external_model = args.backend, ""
+    if args.translate_model is not None:
+        cfg.llm.external_model = "" if args.translate_model == "local" else args.translate_model
     if args.ocr:
         cfg.ocr.backend = args.ocr
     if args.review is not None:

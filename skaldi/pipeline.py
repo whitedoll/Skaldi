@@ -105,6 +105,10 @@ class ClaudeBudgetError(RuntimeError):
     """Claude 사용 한도가 모자랄 것 같아 작업을 시작하지 않는다."""
 
 
+class TranslatorError(ClaudeBudgetError):
+    """외부 번역 모델을 부를 수 없다(CLI 없음, 로그인 안 됨, 사용 한도)."""
+
+
 class Pipeline:
     """무거운 모델은 처음 필요할 때 한 번만 로드한다."""
 
@@ -156,7 +160,13 @@ class Pipeline:
     @property
     def client(self):
         if self._client is None:
-            self._client = make_client(self.cfg.llm)
+            if self.cfg.llm.external_model:
+                from .external import ExternalClient
+
+                self._client = ExternalClient(self.cfg, wait=self.defer_claude,
+                                              log=lambda s: console.print(f"  {s}", style="yellow", markup=False))
+            else:
+                self._client = make_client(self.cfg.llm)
         return self._client
 
     @property
@@ -307,7 +317,18 @@ class Pipeline:
 
         first_is_cover = self._cover is not None and images[0] == self._cover
         judge = self.cfg.frontmatter.judge
-        if judge == "local":
+        if judge == "local" and self.cfg.llm.external_model:
+            # 로컬 비전 모델이 없을 수 있다. 그림을 보내도 된다고 했으면(review.send) 외부 모델이, 아니면 규칙으로 가린다
+            from .frontmatter import find_with_claude
+            from .providers import sends_page
+
+            other = self.cfg.model_copy(deep=True)
+            other.review.backend, other.review.model = "claude", self.cfg.llm.external_model
+            if sends_page(other):
+                front = find_with_claude(images, other, log=lambda s: console.print(f"  {s}", markup=False))
+                if front is not None:
+                    return front
+        elif judge == "local":
             from .frontmatter import find_with_local
 
             front = find_with_local(images, detect, self.cfg, log=lambda s: console.print(f"  {s}", markup=False))
@@ -561,38 +582,30 @@ class Pipeline:
         t2 = time.time()
         emit("stage", name="순서·분류")
         sub = {}
-        by_panel = self.cfg.llm.backend == "ollama" and self.cfg.llm.order_by == "panel"
-        if self.cfg.llm.backend == "ollama":
-            ts = time.time()
-            if by_panel:
-                order_by_panels(page, layout_items)
-            else:
-                with TOKENS.scope(stage="순서"):
-                    order_and_classify(self.cfg, self.client, image, page)
-            sub["순서"] = time.time() - ts
-            ts = time.time()
-            # order_by: vision 일 때만 비전 모델에 묻는다. 효과음 가려내기에는 획 굵기로 충분하다
-            if self.cfg.render.match_style and by_panel:
-                pixel_styles(np.array(image.convert("L")), page)
-            elif self.cfg.render.match_style:
-                with TOKENS.scope(stage="글꼴"):
-                    classify_styles(self.cfg, self.client, image, page)
-            sub["글꼴"] = time.time() - ts
-            # 번역 전에 글꼴 판정을 원문 획으로 보정한다 (번역 단계의 손글씨 효과음 판정이 이 값을 쓴다)
-            if not by_panel:
-                pixel_style_check(np.array(image.convert("L")), page)
-            self._mark_layout_sfx(page, layout_items)     # 아래 cross_check 전에: 효과음은 이미 원본을 둔다
-            if not by_panel:
-                page.models["vision"] = self.cfg.llm.vision_model
+        # 외부 모델(CLI·Gemini)은 글만 다루므로 늘 칸 배치로 순서를 정하고 종류는 번역할 때 함께 묻는다
+        outside = bool(self.cfg.llm.external_model) or self.cfg.llm.backend != "ollama"
+        by_panel = outside or self.cfg.llm.order_by == "panel"
+        ts = time.time()
+        if by_panel:
+            order_by_panels(page, layout_items)
         else:
-            from .order import heuristic_order
-            pos = {rid: i for i, rid in enumerate(heuristic_order(page.regions, page.width))}
-            for r in page.regions:
-                r.order = pos[r.id]
-                r.category = "dialogue" if r.kind == "bubble_text" else "unknown"
-                r.render = r.kind == "bubble_text"
-                r.erase = "white" if r.render else "none"
-            self._mark_layout_sfx(page, layout_items)
+            with TOKENS.scope(stage="순서"):
+                order_and_classify(self.cfg, self.client, image, page)
+        sub["순서"] = time.time() - ts
+        ts = time.time()
+        # order_by: vision 일 때만 비전 모델에 묻는다. 효과음 가려내기에는 획 굵기로 충분하다
+        if self.cfg.render.match_style and by_panel:
+            pixel_styles(np.array(image.convert("L")), page)
+        elif self.cfg.render.match_style:
+            with TOKENS.scope(stage="글꼴"):
+                classify_styles(self.cfg, self.client, image, page)
+        sub["글꼴"] = time.time() - ts
+        # 번역 전에 글꼴 판정을 원문 획으로 보정한다 (번역 단계의 손글씨 효과음 판정이 이 값을 쓴다)
+        if not by_panel:
+            pixel_style_check(np.array(image.convert("L")), page)
+        self._mark_layout_sfx(page, layout_items)     # 아래 cross_check 전에: 효과음은 이미 원본을 둔다
+        if not by_panel:
+            page.models["vision"] = self.cfg.llm.vision_model
         # 보탠 말풍선 밖 글은 열에 아홉이 짧은 소리다(8개 작품 200쪽에서 176곳 중 대사는 두세 곳). 짧은 것은 효과음으로 두어
         # 동작·사물 소리는 원본을 남기고, 말·신음은 손글씨로 그리게 한다(letter_local.ask_sounds 가 가린다)
         from .layout import OUTSIDE_NOTE
@@ -611,6 +624,8 @@ class Pipeline:
         emit("stage", name="번역")
         with TOKENS.scope(stage="번역"):
             translate_page(self.cfg, self.client, page, glossary, ask_kinds=by_panel, memory=self._memory)
+        if why := getattr(self.client, "stopped", ""):      # 한도·로그인 문제다. 원문이 남은 책을 내보내지 않고 멈춘다
+            raise TranslatorError(f"외부 번역({self.cfg.llm.external_model})을 이어 갈 수 없어 멈춥니다: {why}")
         t4 = time.time()
         pre = getattr(page, "timing", {}) or {}
         console.print(
@@ -829,6 +844,12 @@ class Pipeline:
                 self._report_tokens()
             console.print(f"[dim]처리 시간 {time.time() - t0:.1f}s[/dim]")
             return
+        if self.cfg.llm.external_model and not rerender:
+            from .external import check
+
+            if why := check(self.cfg):               # 탐지·판독을 다 해 놓고 멈추지 않게 먼저 본다
+                raise TranslatorError(why)
+            console.print(f"[magenta]번역: {escape(self.cfg.llm.external_model)} — 대사가 그 회사로 전송됩니다[/magenta]")
         front = self.find_front(images)
         if front:
             console.print(f"  앞장 {len(front)}장은 번역하지 않고 원본을 둡니다", style="dim")
@@ -1312,7 +1333,9 @@ class Pipeline:
         rc = self.cfg.review
         if not rc.enabled or not sends_page(self.cfg):       # 검수를 껐거나 글자만 보낼 때는 로컬 모델만 그린다
             why = LL.ready(self.cfg)
-            left = pages if why else self._letter_local(pages, renderers, name)
+            measured = bool(why and self.cfg.llm.external_model)      # gemma4 없이 쓰는 PC: 원문을 잰 값만으로 그린다
+            left = pages if why and not measured else self._letter_local(pages, renderers, name, measured)
+            why = "" if measured else why
             if left:
                 console.print(f"[yellow]! 손글씨 {len(left)}장을 그리지 못해 그대로 둡니다{escape(f': {why}' if why else '')}[/yellow]")
             return
@@ -1329,9 +1352,10 @@ class Pipeline:
         for i in range(0, len(claude), n):            # 원본·지운 그림을 장마다 들고 있으므로 조금씩 나눠 한다
             self._letter_chunk(claude[i:i + n], renderers, name)
 
-    def _letter_local(self, pages: list[tuple[Path, Page]], renderers: list[str], name: str) -> list[tuple[Path, Page]]:
+    def _letter_local(self, pages: list[tuple[Path, Page]], renderers: list[str], name: str,
+                      measured: bool = False) -> list[tuple[Path, Page]]:
         """로컬 모델로 그린다. ① 모두 배치(Ollama) ② 모두 지우고 그리기(LaMa) 순서로 돌아 GPU 를 주고받지 않는다.
-        실패한 장을 돌려준다."""
+        실패한 장을 돌려준다. measured 면 모델 없이 원문을 잰 값으로 배치한다."""
         from . import lettering as LT
         from . import letter_local as LL
         from .providers import sends_page
@@ -1347,13 +1371,14 @@ class Pipeline:
                 self._unmark(src, "letter")
         if not jobs:
             return []
-        self._release_gpu()
+        if not measured:
+            self._release_gpu()
         emit("stage", name="로컬 식자")
-        console.print(f"[magenta]손글씨 식자(로컬) {len(jobs)}장 ({sum(len(j[2]) for j in jobs)}곳)[/magenta]")
+        console.print(f"[magenta]손글씨 식자({'모델 없이' if measured else '로컬'}) {len(jobs)}장 ({sum(len(j[2]) for j in jobs)}곳)[/magenta]")
         done, failed = [], []
         try:
             for src, page, rs in jobs:
-                svg, usages, err = LL.design(self.cfg, src, Image.open(src).convert("RGB"), rs, layout=page.layout,
+                svg, usages, err = LL.design(self.cfg, src, Image.open(src).convert("RGB"), rs, layout=page.layout, measured=measured,
                                              log=lambda s, n=src.name: console.print(f"  {n} {s}", markup=False))
                 if svg is None:
                     console.print(f"  [yellow]! {escape(src.name)} 로컬 식자 실패{f" → {label(self.cfg)} 가 그립니다" if self.cfg.review.enabled and sends_page(self.cfg) else ""}: {escape(err)}[/yellow]")
@@ -1363,7 +1388,8 @@ class Pipeline:
                 page.save(self.json_path(src))
                 done.append((src, page))
         finally:
-            LL.unload(self.cfg)
+            if not measured:
+                LL.unload(self.cfg)
         for src, page in done:
             self.render(src, page, renderers, force=False)
             page.save(self.json_path(src))

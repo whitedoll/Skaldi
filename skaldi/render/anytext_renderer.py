@@ -30,7 +30,7 @@ class AnyTextRenderer:
             return self._pipe
         code_dir = self.cfg.abs(self.cfg.paths.models_dir) / "anytext_code"
         if not (code_dir / "anytext.py").exists():
-            raise RuntimeError(f"AnyText 코드가 없습니다: {code_dir} (scripts/download_models.py 실행)")
+            raise RuntimeError(f"AnyText 코드가 없습니다: {code_dir} (scripts/download_models.py --anytext 실행)")
         if str(code_dir) not in sys.path:
             sys.path.insert(0, str(code_dir))
         from anytext_controlnet import AnyTextControlNetModel  # type: ignore

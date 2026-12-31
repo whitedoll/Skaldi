@@ -32,7 +32,7 @@ from skaldi.config import ROOT, check_text, load_config
 from skaldi.export import export_result, list_works, renderers_in
 from skaldi.page import Page
 from skaldi.pipeline import MANUAL_NOTE, Pipeline
-from skaldi.providers import CLAUDE_MODELS, list_models
+from skaldi.providers import CLAUDE_MODELS, installed, list_models
 from skaldi import schedule, window
 from skaldi.runner import SPEC_KEYS, estimate_spec, kill_all, run_job
 
@@ -351,19 +351,29 @@ SEND_CHOICES = [("글자만 (의심되는 곳만 글자 조각)", "text"), ("페
                 ("자동 (Claude 는 페이지 그림, 다른 CLI 는 글자만)", "auto")]
 
 
-def config_toggles(config_name: str) -> tuple[bool, str, bool, bool, int, bool, str, bool]:
-    """설정 파일의 (AI 대사검수, 검수 모델, 표지 다시 그리기, 효과음·신음 번역, 식자 횟수, 손글씨 로컬, 검수에 보내는 것, 한 권 대사 다듬기만). 체크박스 처음 값으로 쓴다."""
+def config_toggles(config_name: str) -> tuple[bool, str, bool, bool, int, bool, str, bool, str]:
+    """설정 파일의 (AI 대사검수, 검수 모델, 표지 다시 그리기, 효과음·신음 번역, 식자 횟수, 손글씨 로컬, 검수에 보내는 것, 한 권 대사 다듬기만, 번역 모델). 체크박스 처음 값으로 쓴다."""
     try:
         c = load_config(ROOT / (config_name or "config.yaml"))
     except Exception:  # noqa: BLE001  (깨진 설정 파일이라도 화면은 뜨게)
-        return False, "sonnet", False, False, 1, True, "text", False
+        return False, "sonnet", False, False, 1, True, "text", False, "local"
     return (c.review.enabled, c.review.model or "sonnet", c.cover.enabled, c.review.extras,
-            max(1, c.review.letter_rounds), c.review.letter_backend == "local", c.review.send, c.review.polish_only)
+            max(1, c.review.letter_rounds), c.review.letter_backend == "local", c.review.send, c.review.polish_only,
+            c.llm.external_model or "local")
+
+
+def local_choice() -> tuple[str, str]:
+    """'번역 모델' 목록의 로컬 항목."""
+    c = CFG.llm
+    name = f"Gemini API · {c.gemini_model}" if c.backend == "gemini" else f"내 PC · {c.translate_model.rsplit('/', 1)[-1]}"
+    return name, "local"
 
 
 def model_choices():
-    """'검수 모델' 목록을 Codex·Antigravity 까지 채운다(CLI 에 물어 약 5초). 화면이 뜬 뒤 따로 부른다."""
-    return gr.update(choices=list_models(CFG))
+    """'검수 모델'·'번역 모델' 목록을 깔린 CLI 에 물어 채운다(약 5초). 화면이 뜬 뒤 따로 부른다."""
+    found = list_models(CFG)
+    usable = found if "claude" in installed(CFG) else [m for m in found if m[1] not in CLAUDE_MODELS]
+    return gr.update(choices=found), gr.update(choices=[local_choice(), *usable])
 
 
 def letter_model_name() -> str:
@@ -647,7 +657,11 @@ def build() -> gr.Blocks:
                 wordless_cb = gr.Checkbox(label="대사 없는 뒷장 건너뛰기", value=True,
                                           info="책 절반 이후(wordless.after)에서 그림만·효과음만 있는 장은 "
                                                "번역·AI 대사검수 없이 원본을 둔다. 끄면 그런 장도 평소처럼 처리한다")
-            _rv, _rm, _cv, _sx, _lr, _ll, _sd, _po = config_toggles("config.yaml")
+            _rv, _rm, _cv, _sx, _lr, _ll, _sd, _po, _tm = config_toggles("config.yaml")
+            translate_dd = gr.Dropdown([local_choice()] + ([] if _tm == "local" else [_tm]), value=_tm,
+                                       label="번역 모델 (내 PC · Claude · Codex · Antigravity)", allow_custom_value=True,
+                                       info="이 PC 에 깔린 CLI 를 찾아 약 5초 뒤 목록에 넣는다(로그인 필요). 외부 모델을 고르면 Ollama 와 gemma4 가 "
+                                            "없어도 되고, 대사 글이 그 회사로 전송되며 구독 사용량을 쓴다. 늘 쓰려면 설정 탭의 llm.external_model 에 적는다")
             with gr.Row():
                 review_cb = gr.Checkbox(label="AI 대사검수 (번역·깔끔함)", value=_rv,
                                         info="그린 뒤 고른 검수 모델로 장마다 오역·판독 오류를 고치고 (페이지 그림을 보낼 때) 덜 지운 자국을 경고로 남긴다. "
@@ -716,10 +730,10 @@ def build() -> gr.Blocks:
             up.upload(accept_upload, [up, path], path)
             out_btn.click(lambda cur: pick_out(cur), out_box, out_box, queue=False)
             toggles = [review_cb, review_dd, cover_cb, sfx_cb, letter_dd,
-                       letter_local_cb, send_dd, polish_cb]          # config_toggles 와 같은 순서
+                       letter_local_cb, send_dd, polish_cb, translate_dd]          # config_toggles 와 같은 순서
             spec_inputs = [path, out_box, cfg_name, renderer, force, rerender, debug_cb, zip_cb, front_cb,
                            review_cb, review_dd, cover_cb, sfx_cb, letter_dd, resume_cb,
-                           wait_cb, wordless_cb, letter_local_cb, send_dd, polish_cb]        # 순서는 runner.SPEC_KEYS 와 같다
+                           wait_cb, wordless_cb, letter_local_cb, send_dd, polish_cb, translate_dd]        # 순서는 runner.SPEC_KEYS 와 같다
             run_btn.click(run_pipeline, spec_inputs, [prog, log])
             est_btn.click(estimate_text, spec_inputs, est_box, queue=False)
             sched_btn.click(add_schedule, [when_box, until_box, *spec_inputs], [sched_msg, sched_tbl], queue=False)
@@ -782,7 +796,7 @@ def build() -> gr.Blocks:
                            [cfg_loaded, cfg_msg, out_box, letter_local_cb, *toggles], queue=False)
 
         demo.load(read_config, None, [cfg_code, cfg_loaded, cfg_msg], queue=False)
-        demo.load(model_choices, None, review_dd, show_progress="hidden")
+        demo.load(model_choices, None, [review_dd, translate_dd], show_progress="hidden")
     return demo
 
 

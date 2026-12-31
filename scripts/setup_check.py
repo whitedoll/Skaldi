@@ -1,4 +1,4 @@
-"""설치 뒤 동작 점검. setup.ps1 / setup.sh 가 마지막에 부른다.
+"""설치 뒤 동작 점검. setup.ps1 이 마지막에 부른다. 빠진 것이 있으면 종료 코드가 1 이다.
 
   uv run python scripts/setup_check.py
 """
@@ -29,6 +29,24 @@ def main() -> int:
         ok = False
 
     cfg = load_config()
+    if cfg.llm.external_model:
+        from skaldi.external import check
+
+        why = check(cfg)
+        print(f"  번역: 외부 모델 {cfg.llm.external_model} — {why or 'CLI 있음 (Ollama 는 필요 없음)'}")
+        ok = ok and not why
+    else:
+        ok = _ollama(cfg) and ok
+
+    font = cfg.abs(cfg.paths.font)
+    print(f"  기본 글꼴: {'있음' if font.exists() else '없음 → scripts/download_models.py'} ({font.name})")
+    ok = ok and font.exists()
+    print("  점검 결과:", "모두 준비됨" if ok else "위의 항목을 채우면 됩니다")
+    return 0 if ok else 1
+
+
+def _ollama(cfg) -> bool:
+    ok = True
     try:
         with urllib.request.urlopen(cfg.llm.ollama_host.rstrip("/") + "/api/tags", timeout=3) as r:
             names = {m.get("name", "") for m in __import__("json").load(r).get("models", [])}
@@ -40,11 +58,7 @@ def main() -> int:
     except Exception:
         print(f"  Ollama: 응답 없음 ({cfg.llm.ollama_host}) — 번역하려면 Ollama 를 실행하세요")
         ok = False
-
-    font = cfg.abs(cfg.paths.font)
-    print(f"  기본 글꼴: {'있음' if font.exists() else '없음 → scripts/download_models.py'} ({font.name})")
-    print("  점검 결과:", "모두 준비됨" if ok else "위의 항목을 채우면 됩니다")
-    return 0
+    return ok
 
 
 if __name__ == "__main__":

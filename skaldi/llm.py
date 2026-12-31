@@ -1,4 +1,4 @@
-"""LLM 클라이언트: Ollama(비전·텍스트), Gemini(텍스트 번역 전용)."""
+"""LLM 클라이언트: Ollama(비전·텍스트), Gemini API(텍스트 번역 전용). 외부 CLI 로 하는 번역은 external.py."""
 from __future__ import annotations
 
 import csv
@@ -267,6 +267,8 @@ class GeminiClient:
     def chat_json(self, model, prompt, images=None, schema=None, system=None, num_ctx=None, num_predict=None):
         from google.genai import types
 
+        if schema:                              # 답 형식을 강제하지 않으므로 글로 알려 준다
+            prompt += "\n\n답의 JSON 스키마: " + json.dumps(schema, ensure_ascii=False)
         contents: list[Any] = [prompt]
         for im in images or []:
             contents.append(types.Part.from_bytes(data=png_bytes(im), mime_type="image/png"))
@@ -287,6 +289,7 @@ class GeminiClient:
 
 
 def make_client(cfg: LlmCfg):
+    """외부 CLI(external_model)는 검수 설정도 필요해 pipeline.client 가 external.ExternalClient 를 따로 만든다."""
     if cfg.backend == "gemini":
         return GeminiClient(cfg)
     return OllamaClient(cfg)

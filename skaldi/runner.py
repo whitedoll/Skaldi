@@ -33,8 +33,8 @@ MAX_WAIT = 8 * 24 * 3600    # 이보다 오래 기다려야 하면(주간 한도
 SPEC_KEYS = ["paths_text", "out_root", "config_name", "renderer", "force", "rerender", "debug", "as_zip",
              "skip_front", "review", "review_model", "cover",
              "sfx", "letter_rounds", "claude_resume", "wait_limit", "skip_wordless",
-             "letter_local", "review_send", "polish_only"]
-# skip_wordless·letter_local 은 맨 뒤에 붙였다. 예전에 저장한 예약(값이 없음)은 기본값 True 로 돈다. review_send·polish_only 는 없으면 설정 파일 값
+             "letter_local", "review_send", "polish_only", "translate_model"]
+# skip_wordless·letter_local 은 맨 뒤에 붙였다. 예전에 저장한 예약(값이 없음)은 기본값 True 로 돈다. review_send·polish_only·translate_model 은 없으면 설정 파일 값
 
 
 def split_paths(text: str) -> list[str]:
@@ -76,6 +76,8 @@ def build_cmd(spec: dict[str, Any], targets: list[str], resume: bool = False) ->
               "--sfx" if spec.get("sfx") else "--no-sfx",
               "--letter-rounds", str(int(spec.get("letter_rounds") or 1)),
               "--letter-local" if spec.get("letter_local", True) else "--no-letter-local"]
+    if spec.get("translate_model"):
+        flags += ["--translate-model", spec["translate_model"]]
     if resume or spec.get("claude_resume"):
         flags.append("--claude-resume")
     if spec.get("wait_limit"):
@@ -281,7 +283,25 @@ def count_pages(target: str) -> int:
     return 0
 
 
+def _with_translator(spec: dict[str, Any], out: dict[str, Any]) -> dict[str, Any]:
+    """외부 모델이 번역하면 그 몫은 어림에 없다고 덧붙인다."""
+    from .config import load_config
+
+    try:
+        model = spec.get("translate_model") or load_config().llm.external_model
+    except Exception:  # noqa: BLE001
+        model = ""
+    if model and model != "local":
+        out["text"] = out["text"].replace("Claude 단계 꺼짐 — 구독 사용량 없음", "검수·표지 꺼짐")
+        out["text"] += f"\n번역도 {model} 이(가) 합니다(장당 1~2번 호출). 이 사용량은 위 어림에 들어 있지 않습니다"
+    return out
+
+
 def estimate_spec(spec: dict[str, Any]) -> dict[str, Any]:
+    return _with_translator(spec, _estimate_spec(spec))
+
+
+def _estimate_spec(spec: dict[str, Any]) -> dict[str, Any]:
     """실행 한 건의 Claude 예상 사용량. {pages, usd, pct, windows, basis, text}.
 
     pct 는 5시간 사용률 몇 %p 를 쓸지, windows 는 review.max_usage_pct 를 넘지 않게 나누면 5시간 창이 몇 개 드는지."""

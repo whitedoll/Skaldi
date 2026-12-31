@@ -260,26 +260,28 @@ def _ask_failed(client, model: str, system: str, regions: list[Region], result: 
     """번역이 안 된 글(빈 답, 거부, 번역 칸에 'sfx' 만 적은 답)을 같은 모델에 하나씩 다시 묻고 result·kinds 를 고친다.
 
     예전에는 바로 다른 모델로 넘겼는데, 대사 하나 때문에 모델을 내렸다 다시 올리느라 16~23초가 들었다. 하나씩
-    물으면 0.7초다. 쪽 전체 호출이 실패했을 때(반복 폭주)도 여기서 하나씩 묻는다. 잇따라 실패하면 그만둔다."""
+    물으면 0.7초다. 쪽 전체 호출이 실패했을 때(반복 폭주)도 여기서 하나씩 묻는다. 잇따라 실패하면 그만둔다.
+    외부 CLI 는 한 번 부르는 데 수 초가 들어 못 한 것을 모아 한 번만 다시 묻는다."""
+    failed = [r for r in regions if looks_refused(r.text_ja, result.get(r.id, ("", ""))[0])]
+    groups = [failed] if failed and getattr(client, "slow_call", False) else [[r] for r in failed]
     errors = 0
-    for r in regions:
-        if not looks_refused(r.text_ja, result.get(r.id, ("", ""))[0]):
-            continue
-        said = r.said
+    for group in groups:
+        said = {r.id: r.said for r in group}
         try:
-            answer, got = _call(client, model, system, "", [r], ask_kinds)
-            ko, note = answer[r.id]
+            answer, got = _call(client, model, system, "", group, ask_kinds)
             errors = 0
         except Exception:  # noqa: BLE001
-            r.said = said
+            for r in group:
+                r.said = said[r.id]
             errors += 1
             if errors >= 3:                     # Ollama 가 꺼졌거나 모델이 없다
                 return
             continue
-        if looks_refused(r.text_ja, ko):
-            r.said = said
-            continue
-        result[r.id] = (ko, note)
+        for r in group:
+            if looks_refused(r.text_ja, answer[r.id][0]):
+                r.said = said[r.id]
+            else:
+                result[r.id] = answer[r.id]
         for i, kind in got.items():
             kinds.setdefault(i, kind)
 
@@ -295,8 +297,8 @@ def translate_page(cfg: Config, client, page: Page, glossary: dict, ask_kinds: b
     before = memory.prompt([r.text_ja for r in regions]) if memory is not None else ""
     before = before + "\n\n" if before else ""
     models = [cfg.llm.translate_model] + [m for m in cfg.llm.translate_fallbacks if m != cfg.llm.translate_model]
-    if cfg.llm.backend == "gemini":
-        models = [cfg.llm.gemini_model]
+    if cfg.llm.external_model or cfg.llm.backend == "gemini":
+        models = [cfg.llm.text_model]           # 로컬 예비 모델이 없는 PC 일 수 있다
 
     pending = list(regions)
     used: list[str] = []
