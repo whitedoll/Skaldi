@@ -147,6 +147,9 @@ class LayoutCfg(BaseModel):
     fill_missed: bool = False
     # 탐지기가 놓친 작은 손글씨 말풍선을, 분할 모델이 글자로 봤고 말풍선 안이라는 근거도 있을 때만 보탠다(layout.missed_bubbles)
     fill_bubbles: bool = True
+    # 탐지기가 놓친 말풍선 밖 손글씨를, 분할 모델이 글자로 봤고 두 판독이 outside_min 이상 맞을 때 보탠다(layout.missed_outside)
+    fill_outside: bool = True
+    outside_min: float = 0.6
     # 두 모델이 모두 놓친 손글씨 말풍선(あっ, はぁ)을 만화 글자 탐지 모델(moji)로 한 번 더 찾는다. CPU 로 장당 약 0.5초
     moji: bool = True
     moji_repo: str = "adambarbato/moji-detect-rfdetr"

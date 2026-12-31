@@ -309,6 +309,7 @@ uv run python -m skaldi "book.zip" --config config_book.yaml
 | `layout.enabled` | true | 말풍선·글자·효과음 분할 모델 사용(장당 +2.4초) |
 | `layout.fill_missed` | false | 탐지기가 통째로 놓친 대사(말풍선 밖 세로 글 등)를 분할 모델로 찾아 보탠다. 손글씨 효과음도 대사로 잡혀 번역될 수 있어 꺼 둔다 |
 | `layout.fill_bubbles` | true | 탐지기가 놓친 작은 손글씨 말풍선을 보탠다. 분할 모델이 글자로 봤고 말풍선 안이라는 근거(분할 모델의 말풍선, 닫힌 테두리, 또는 탐지기가 약하게 본 말풍선)가 있고 두 판독이 맞을 때만 받는다. 보탠 영역은 처음에 `notes` 가 '말풍선 글 보충' 이다 |
+| `layout.fill_outside` | true | 탐지기가 놓친 말풍선 밖 손글씨(외침·대사)를 보탠다. 분할 모델이 글자로 봤고 두 판독의 일치도가 `layout.outside_min`(0.6) 이상일 때만 받는다. 쪼개진 열은 한 글로 묶는다. 짧은 동작·사물 소리는 원본을 두고 말·신음만 손글씨로 그린다. 보탠 영역은 `notes` 가 '말풍선 밖 글 보충' 으로 시작한다 |
 | `layout.moji` | true | 그래도 놓친 손글씨 말풍선을 다른 글자 탐지 모델(moji)로 한 번 더 찾는다. 깨끗이 지울 수 있는 말풍선만 보탠다. `layout.fill_bubbles` 가 켜져 있을 때만 돈다. CPU 로 장당 약 0.5초, 모델(122MB)은 처음 쓸 때 내려받는다 |
 | `perf.batch_pages` | 4 | 이만큼씩 묶어 탐지·OCR → 번역 → 그리기 순서로 돈다. 1이면 한 장씩(느림) |
 | `frontmatter.skip` | true | 표지·속표지는 번역하지 않고 원본을 둔다 |

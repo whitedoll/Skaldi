@@ -173,6 +173,13 @@ def reads_as_text(text: str, conf: float | None, least: float = 0.5) -> bool:
     return bool(_norm(text).strip("ニ二一三ミ")) and (conf is None or conf >= least)
 
 
+def reads_as_speech(text: str, conf: float | None, least: float) -> bool:
+    """보탠 말풍선 밖 글로 받을 만한가. 일본어 글자가 없으면 시계 숫자 같은 그림이고(11212), 기호도 없는 한 글자는
+    흩뿌린 비명의 낱글자라(オ オ オ) 하나씩 옮기면 어색하다."""
+    return (reads_as_text(text, conf, least) and len(text.strip()) > 1
+            and bool(re.search(r"[ぁ-ゖァ-ヺ一-鿿]", text)))
+
+
 def only_dots_added(text: str, longer: str) -> bool:
     """longer 가 text 의 앞뒤에 말줄임표만 더한 글인가."""
     marks = "．。…・ "

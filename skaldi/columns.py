@@ -300,6 +300,22 @@ def merge_unquoted(page) -> None:
         page.regions = [r for r in page.regions if id(r) not in drop]
 
 
+def tall_column(b: list[int]) -> bool:
+    return b[3] - b[1] >= 2 * (b[2] - b[0])
+
+
+def side_by_side(a: list[int], b: list[int], gap: float = 0.6) -> bool:
+    """나란히 붙은 한 글의 두 열인가(상자 기준). 조건은 merge_free_columns 설명 참고."""
+    wa, wb = a[2] - a[0], b[2] - b[0]
+    if min(wa, wb) < 0.6 * max(wa, wb):
+        return False
+    if abs(a[1] - b[1]) > max(wa, wb):
+        return False
+    if min(a[3], b[3]) - max(a[1], b[1]) < 0.5 * min(a[3] - a[1], b[3] - b[1]):
+        return False
+    return max(a[0], b[0]) - min(a[2], b[2]) <= gap * min(wa, wb)
+
+
 def merge_free_columns(regions: list) -> list:
     """말풍선 밖 세로 글자 중 탐지기가 열마다 따로 잡은 것을 한 영역으로 합친다.
 
@@ -309,18 +325,7 @@ def merge_free_columns(regions: list) -> list:
     맞고, 세로로 절반 넘게 겹치며, 좌우 틈이 글자 폭의 0.6배 이하(겹쳐도 됨). 색이 다른 열은 뒤이어
     split_by_color 가 다시 나눈다."""
     def column_like(r) -> bool:
-        return r.kind == "free_text" and r.h() >= 2 * r.w()
-
-    def joinable(a, b) -> bool:
-        wa, wb = a.w(), b.w()
-        if min(wa, wb) < 0.6 * max(wa, wb):
-            return False
-        if abs(a.box[1] - b.box[1]) > max(wa, wb):
-            return False
-        if min(a.box[3], b.box[3]) - max(a.box[1], b.box[1]) < 0.5 * min(a.h(), b.h()):
-            return False
-        gap = max(a.box[0], b.box[0]) - min(a.box[2], b.box[2])
-        return gap <= 0.6 * min(wa, wb)
+        return r.kind == "free_text" and tall_column(r.box)
 
     out = list(regions)
     merged = True
@@ -330,7 +335,7 @@ def merge_free_columns(regions: list) -> list:
             if not column_like(a):
                 continue
             for b in out[i + 1:]:
-                if column_like(b) and joinable(a, b):
+                if column_like(b) and side_by_side(a.box, b.box):
                     keep = a if a.h() >= b.h() else b
                     keep.box = [min(a.box[0], b.box[0]), min(a.box[1], b.box[1]),
                                 max(a.box[2], b.box[2]), max(a.box[3], b.box[3])]

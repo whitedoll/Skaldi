@@ -24,7 +24,7 @@ from .glossary import glossary_paths, glossary_prompt, load_glossary
 from .handwriting import is_handwritten
 from .llm import TOKENS, make_client
 from .rows import find_rows, group_says, keep_printed
-from .ocr import COLUMNS_RECHECK, columns_better, columns_fit, cross_check, crop_region, dots_over_strokes, drop_added_close, make_ocr, ocr_agreement, only_dots_added, reads_as_text, reread_tight, upright_better
+from .ocr import COLUMNS_RECHECK, columns_better, columns_fit, cross_check, crop_region, dots_over_strokes, drop_added_close, make_ocr, ocr_agreement, only_dots_added, reads_as_speech, reads_as_text, reread_tight, upright_better
 from .memory import StoryMemory
 from .order import classify_styles, order_and_classify, order_by_panels, pixel_style_check, pixel_styles
 from .page import Page, Region
@@ -224,12 +224,15 @@ class Pipeline:
         import copy
         import re
 
-        from .layout import mark_sfx
+        from .layout import OUTSIDE_NOTE, mark_sfx
+        from .order import too_long_for_sfx
 
         p = copy.deepcopy(page)
         if items:
             mark_sfx(p, items, (p.height, p.width))
-        if any(r.category != "sfx" and re.search(r"\w", r.text_ja or "") for r in p.regions):
+        # 보탠 말풍선 밖 글은 짧으면 효과음일 때가 많다. 그것만으로 대사 있는 장이라고 하지 않는다
+        if any(r.category != "sfx" and re.search(r"\w", r.text_ja or "")
+               and (r.notes != OUTSIDE_NOTE or too_long_for_sfx(r.text_ja)) for r in p.regions):
             return None
         n = sum(r.category == "sfx" for r in p.regions)
         return f"효과음 {n}곳뿐" if n else "글자 없음"
@@ -242,6 +245,11 @@ class Pipeline:
             if src in self._covered and dest.exists():
                 continue                    # Claude 가 다시 그린 표지는 원본으로 덮지 않는다
             shutil.copy2(src, dest)
+
+    def _fill_outside(self) -> bool:
+        """말풍선 밖 글을 보태는가. 두 판독이 있어야 그림을 거를 수 있어 hayai 일 때만 한다."""
+        lc = self.cfg.layout
+        return lc.enabled and lc.fill_outside and self.cfg.ocr.backend == "hayai"
 
     def _missed_regions(self, items: list, regions: list[Region], image: Image.Image) -> list[Region]:
         """탐지기가 놓친 글 덩어리를 분할 모델 글자 마스크로 찾아 새 영역으로 만든다(layout.missed_text).
@@ -445,6 +453,10 @@ class Pipeline:
             for box, bubble in missed_bubbles(layout_items, weak, [r.box for r in regions], np.asarray(image.convert("L")),
                                               self._moji_bubbles(image, page)):
                 regions.append(Region(id=len(regions), kind="bubble_text", box=box, bubble_box=bubble, notes=BUBBLE_NOTE))
+        if layout_items is not None and self._fill_outside():
+            from .layout import OUTSIDE_NOTE, missed_outside
+            for box in missed_outside(layout_items, [r.box for r in regions]):
+                regions.append(Region(id=len(regions), kind="free_text", box=box, notes=OUTSIDE_NOTE))
         if layout_items is not None and self.cfg.layout.fill_missed:
             regions += self._missed_regions(layout_items, regions, image)
         clip_to_panel(regions, layout_items)
@@ -523,6 +535,16 @@ class Pipeline:
                     r.id = i
             if n := sum(r.notes == BUBBLE_NOTE for r in kept):
                 console.print(f"  탐지기가 놓친 말풍선 글 {n}곳을 보탭니다", style="dim")
+        if self._fill_outside():
+            from .layout import OUTSIDE_NOTE
+            least = lc.outside_min
+            kept = [r for r in page.regions if r.notes != OUTSIDE_NOTE or reads_as_speech(r.text_ja, r.ocr_conf, least)]
+            if len(kept) < len(page.regions):
+                page.regions = kept
+                for i, r in enumerate(kept):
+                    r.id = i
+            if n := sum(r.notes == OUTSIDE_NOTE for r in kept):
+                console.print(f"  탐지기가 놓친 말풍선 밖 글 {n}곳을 보탭니다", style="dim")
         # 판독이 끝난 뒤에 넓힌다(줄표까지 읽히면 장음·한 일 자로 섞인다)
         for r in page.regions:
             ends = dash_ends(pixels, r.box) if r.kind == "free_text" and not r.says and sum(c.isalnum() for c in r.text_ja) >= 3 else None
@@ -571,6 +593,13 @@ class Pipeline:
                 r.render = r.kind == "bubble_text"
                 r.erase = "white" if r.render else "none"
             self._mark_layout_sfx(page, layout_items)
+        # 보탠 말풍선 밖 글은 열에 아홉이 짧은 소리다(8개 작품 200쪽에서 176곳 중 대사는 두세 곳). 짧은 것은 효과음으로 두어
+        # 동작·사물 소리는 원본을 남기고, 말·신음은 손글씨로 그리게 한다(letter_local.ask_sounds 가 가린다)
+        from .layout import OUTSIDE_NOTE
+        from .order import too_long_for_sfx
+        for r in page.regions:
+            if r.notes == OUTSIDE_NOTE and not too_long_for_sfx(r.text_ja):
+                r.category, r.render, r.erase = "sfx", False, "none"
         if self.cfg.ocr.cross_check:
             cross_check(self.cfg, page)      # 지어낸 글은 번역 전에 거른다
         t3 = time.time()

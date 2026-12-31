@@ -518,6 +518,47 @@ def missed_bubbles(items: list[dict] | None, weak: list, boxes: list[list[int]],
     return out
 
 
+OUTSIDE_NOTE = "말풍선 밖 글 보충"
+# 쪼개진 열 사이 틈의 상한(열 폭 대비). 한 글의 열은 0.1 이하였고, 0.41 떨어진 다른 외침 둘(ビクンッ / ミルクでちゃうッ)이
+# 묶이면 한쪽만 읽혀 나머지가 사라졌다
+OUTSIDE_GAP = 0.25
+
+
+def missed_outside(items: list[dict] | None, boxes: list[list[int]]) -> list[list[int]]:
+    """탐지기가 놓친 말풍선 밖 손글씨의 상자들. 분할 모델이 글자(text)로 본 곳만 돌려준다.
+
+    번진 테두리나 흰 외곽선만 두른 손글씨 외침·대사는 탐지 점수가 0.02~0.2 이고 말풍선이라는 근거도 없어
+    missed_bubbles 가 버린다(Kuramari 네 쪽에서 17곳). 여기서는 근거를 묻지 않으므로, 부른 쪽이 두 판독의 일치로
+    그림을 거르고 효과음은 뒤의 분류(mark_sfx, 번역 모델)가 가린다.
+
+    열마다 쪼개진 글(チャラ男 / ダーリンの / ザーメン / ミルクッ)은 나란한 열을 한 상자로 묶는다. 한 글의 열 일부를 효과음으로
+    보는 일이 잦아 묶을 때는 효과음 조각도 쓰되, 글자로 본 조각이 하나도 없는 묶음은 버린다."""
+    from .columns import side_by_side, tall_column
+    from .detect import contain_ratio
+
+    parts: list[tuple[list[int], bool]] = []
+    for cls in ("text", "onomatopoeia"):
+        for it in sorted((it for it in items or [] if it["cls"] == cls), key=lambda it: -it["conf"]):
+            b = [max(0, int(v)) for v in it["box"]]
+            if not any(contain_ratio(b, t) > 0.5 or contain_ratio(t, b) > 0.5 for t in [*boxes, *(p for p, _ in parts)]):
+                parts.append((b, cls == "text"))
+    out: list[list[int]] = []
+    left = list(range(len(parts)))
+    while left:
+        group, todo = [], [left.pop(0)]
+        while todo:
+            i = todo.pop()
+            group.append(i)
+            near = [j for j in left if tall_column(parts[i][0]) and tall_column(parts[j][0])
+                    and side_by_side(parts[i][0], parts[j][0], OUTSIDE_GAP)]
+            left = [j for j in left if j not in near]
+            todo += near
+        if any(parts[i][1] for i in group):
+            a = np.array([parts[i][0] for i in group])
+            out.append([int(v) for v in (*a[:, :2].min(0), *a[:, 2:].max(0))])
+    return out
+
+
 FAINT_NOTE = "흐린 말풍선"
 PALE = 0.25                 # 외곽선 너머의 이만큼이 밝으면 반투명 말풍선으로 본다
 
