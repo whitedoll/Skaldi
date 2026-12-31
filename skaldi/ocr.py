@@ -205,6 +205,18 @@ def columns_better(by_col: tuple[str, str], whole: tuple[str, str], conf: float)
     return ocr_agreement(*by_col) >= COLUMNS_SURE and columns_fit(by_col, whole, conf)
 
 
+def upright_better(turned: tuple[str, str], whole: tuple[str, str], conf: float) -> bool:
+    """기운 글을 세워 읽은 판독(turned)을 그대로 읽은 것(whole, 일치도 conf) 대신 쓸 만한가.
+
+    결과 3810쪽에서 기운 글로 잰 64곳을 두 가지로 읽어 견주어 정했다. 원래 0.96 이상이던 글은 세워도 나아지지 않고
+    끝의 ♡ 를 レ 로 읽는 일만 있었다. 원래 꽤 맞던 글은 내용이 크게 달라지면 줄을 빠뜨린 것이다. 말줄임표로만 읽힌 것은
+    그림이었다."""
+    new = ocr_agreement(*turned)
+    if conf >= COLUMNS_RECHECK or new < REREAD_SURE or new <= conf or len(_norm(turned[0])) < 2:
+        return False
+    return conf < REREAD_SURE or ocr_agreement(turned[0], whole[0]) >= COLUMNS_SAME
+
+
 def drop_added_close(text: str, alt: str) -> str:
     """한 열만 읽을 때 Hayai 가 여는 따옴표의 짝을 맞추려고 끝에 지어낸 닫는 따옴표를 뺀다(CharSpot 에는 없다)."""
     if text[:1] in ("「", "『") and text[-1:] in ("」", "』") and not re.search("[」』]", alt):

@@ -24,10 +24,11 @@ from .glossary import glossary_paths, glossary_prompt, load_glossary
 from .handwriting import is_handwritten
 from .llm import TOKENS, make_client
 from .rows import find_rows, group_says, keep_printed
-from .ocr import COLUMNS_RECHECK, columns_better, columns_fit, cross_check, crop_region, dots_over_strokes, drop_added_close, make_ocr, ocr_agreement, only_dots_added, reads_as_text, reread_tight
+from .ocr import COLUMNS_RECHECK, columns_better, columns_fit, cross_check, crop_region, dots_over_strokes, drop_added_close, make_ocr, ocr_agreement, only_dots_added, reads_as_text, reread_tight, upright_better
 from .memory import StoryMemory
 from .order import classify_styles, order_and_classify, order_by_panels, pixel_style_check, pixel_styles
 from .page import Page, Region
+from .skew import page_tilts, upright
 from .progress import emit
 from .render import make_renderer
 from .render.compare import compare_sheet
@@ -334,6 +335,28 @@ class Pipeline:
             pairs.append((drop_added_close(*pair), pair[1]))
         return "".join(p[0] for p in pairs), "".join(p[1] for p in pairs)
 
+    def _read_upright(self, image: Image.Image, page: Page, ocr) -> None:
+        """기운 가로 글(핸드폰 화면의 채팅, 간판)을 똑바로 세워 다시 읽고, 더 잘 맞으면 그 판독을 쓴다.
+
+        30° 넘게 기운 글은 그대로 읽으면 거의 틀렸고(알림 '15件の通知があります' 가 엉뚱한 글이 됐다), 똑바른 상자에 옆줄
+        글자가 섞여 앞에 붙기도 했다. 세우면 그 글줄만 잘라낸다."""
+        def unsure(r: Region) -> bool:
+            return r.ocr_conf is not None and r.ocr_conf < COLUMNS_RECHECK and not r.says
+
+        if not any(unsure(r) for r in page.regions):
+            return
+        # 믿을 만하게 읽은 이웃도 함께 잰다(짧은 글은 이웃의 각도에 기댄다). 못 읽은 글은 글자 수를 모른다
+        tilts = page_tilts(np.asarray(image.convert("L")), {
+            r.id: (r.box, sum(c.isalnum() for c in r.text_ja) if r.ocr_conf >= self.cfg.ocr.min_confidence else None)
+            for r in page.regions if r.ocr_conf is not None and not r.says})
+        for r in page.regions:
+            if r.id not in tilts or not unsure(r):
+                continue
+            t = tilts[r.id]
+            pair = ocr.read_pair(upright(image, t, 0.5 * t.glyph))
+            if upright_better(pair, (r.text_ja, r.ocr_alt), r.ocr_conf):
+                (r.text_ja, r.ocr_alt), r.ocr_conf, r.cols = pair, round(ocr_agreement(*pair), 3), None
+
     def _read_rows(self, pixels: np.ndarray, image: Image.Image, r: Region, ocr, conf: float,
                    seg: list) -> float:
         """여백에 가로로 쓴 글이면 줄마다 읽어 r 의 판독과 말 묶음(r.says)을 채운다. 쓴 판독의 일치도를 돌려준다."""
@@ -482,6 +505,11 @@ class Pipeline:
             except Exception as e:  # noqa: BLE001
                 page.warnings.append(f"OCR 실패 (id={r.id}): {e}")
             r.ocr_backend = ocr.name
+        if hasattr(ocr, "read_pair"):
+            try:
+                self._read_upright(image, page, ocr)
+            except Exception as e:  # noqa: BLE001
+                page.warnings.append(f"기운 글 다시 읽기 실패: {e}")
         if fill_bubbles:
             from .layout import BUBBLE_NOTE
             for r in page.regions:

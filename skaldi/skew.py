@@ -20,6 +20,7 @@ from typing import NamedTuple
 
 import cv2
 import numpy as np
+from PIL import Image
 
 MIN_ANGLE = 4.0          # 이보다 작은 기울기는 무시 (돌려 그려도 차이가 안 보이고 흐려지기만 한다)
 MAX_ANGLE = 35.0         # 이보다 크면 측정을 믿지 않는다 (±40° 근처는 거의 오탐이었다)
@@ -198,18 +199,19 @@ def _glyph_ink(gray: np.ndarray, box: list[int]) -> np.ndarray | None:
     return m
 
 
-def _trusted(t: TiltedLines, chars: int) -> bool:
-    """잰 글줄을 믿을 만한가. 결과 4320쪽 22715곳에서 통과한 31곳을 눈으로 보고 정했다(잘못 잡힌 3곳은 모두 손글씨 세로 외침)."""
-    if chars < 3 or t.w < LINE_ASPECT * t.glyph or t.h > 2.2 * t.lines * t.glyph:
+def _trusted(t: TiltedLines, chars: int | None) -> bool:
+    """잰 글줄을 믿을 만한가. chars 가 None 이면(아직 못 읽은 글) 글자 수 검산은 건너뛴다. 결과 4320쪽 22715곳에서 통과한 31곳을 눈으로 보고 정했다(잘못 잡힌 3곳은 모두 손글씨 세로 외침)."""
+    if (chars is not None and chars < 3) or t.w < LINE_ASPECT * t.glyph or t.h > 2.2 * t.lines * t.glyph:
         return False
-    per = t.lines * t.w / t.glyph / chars             # 한 글자가 차지한 폭. 가로 글줄이면 1 안팎이다
+    per = t.lines * t.w / t.glyph / chars if chars else 1.0      # 한 글자가 차지한 폭. 가로 글줄이면 1 안팎이다
     if t.gain >= 1.9:
         return t.fit >= 0.6 and 0.65 <= per <= 3
     return abs(t.angle) <= LINE_STEEP and t.gain >= 1.4 and t.fit >= 0.72 and 0.65 <= per <= 2
 
 
-def tilted_lines(gray: np.ndarray, box: list[int], chars: int, near: float | None = None) -> TiltedLines | None:
-    """기운 가로 글줄을 잰다. 글줄이라 볼 근거가 모자라면 None. chars 는 읽은 글자 수(기호 제외).
+def tilted_lines(gray: np.ndarray, box: list[int], chars: int | None, near: float | None = None) -> TiltedLines | None:
+    """기운 가로 글줄을 잰다. 글줄이라 볼 근거가 모자라면 None. chars 는 읽은 글자 수(기호 제외),
+    판독을 믿을 수 없으면 None.
 
     near 를 주면 그 각도 둘레만 찾고 조건을 늦춘다: 'まだ' 처럼 짧아 혼자서는 확신할 수 없는 글을 같은 화면의
     기운 이웃에 기대어 잰다.
@@ -294,14 +296,14 @@ def tilted_lines(gray: np.ndarray, box: list[int], chars: int, near: float | Non
     return next((t for t in (more, best) if _trusted(t, chars)), None)
 
 
-def page_tilts(gray: np.ndarray, boxes: dict[int, tuple[list[int], int]]) -> dict[int, TiltedLines]:
+def page_tilts(gray: np.ndarray, boxes: dict[int, tuple[list[int], int | None]]) -> dict[int, TiltedLines]:
     """영역마다 기운 가로 글줄을 잰다. {열쇠: 글줄}. boxes 는 {열쇠: (글자 상자, 글자 수)}.
 
     혼자서 확실한 글을 먼저 정하고, 나머지는 가까운(상자 긴 변의 1.5 배 안) 확실한 글의 각도에 기대어 다시 잰다."""
     sure = {k: t for k, (b, n) in boxes.items() if (t := tilted_lines(gray, b, n))}
     out = dict(sure)
     for k, (b, n) in boxes.items():
-        if k in sure or n < 2:
+        if k in sure or (n is not None and n < 2):
             continue
         reach = 1.5 * max(b[2] - b[0], b[3] - b[1])
         near = []
@@ -313,6 +315,19 @@ def page_tilts(gray: np.ndarray, boxes: dict[int, tuple[list[int], int]]) -> dic
         if near and (t := tilted_lines(gray, b, n, near=min(near)[1])):
             out[k] = t
     return out
+
+
+def upright(image: Image.Image, t: TiltedLines, pad: float) -> Image.Image:
+    """기운 글줄을 똑바로 세워 그 자리만 잘라낸 그림. pad 는 둘레 여백(px)."""
+    w, h = t.w + 2 * pad, t.h + 2 * pad
+    m = int(np.ceil(np.hypot(w, h) / 2)) + 2
+    x0, y0 = int(round(t.cx)) - m, int(round(t.cy)) - m
+    # 쪽 밖으로 나간 자리가 검은 획처럼 보이지 않게 가장자리 색을 늘려 채운다
+    arr = np.asarray(image.convert("RGB"))
+    ys, xs = (np.clip(np.arange(o, o + 2 * m), 0, n - 1) for o, n in ((y0, arr.shape[0]), (x0, arr.shape[1])))
+    c = (t.cx - x0, t.cy - y0)
+    turned = Image.fromarray(arr[np.ix_(ys, xs)]).rotate(-t.angle, Image.Resampling.BICUBIC, center=c)
+    return turned.crop((round(c[0] - w / 2), round(c[1] - h / 2), round(c[0] + w / 2), round(c[1] + h / 2)))
 
 
 def line_room(cleaned: np.ndarray, box: list[int], t: TiltedLines, inset: float) -> tuple[float, float] | None:
