@@ -467,7 +467,7 @@ def mark(cfg: Config, page: Page, original: Image.Image) -> int:
         r.style = "hand"                      # 예전 실행의 획 굵기 점검이 인쇄체로 되돌려 놓은 것도 손글씨로
         seg = bubble_for(r.box, bubbles)
         # 흰 말풍선 안의 검은 글자는 글자 사이 흰 틈이 테두리에 싸여 흰 글씨처럼 잰다(Remu 67쪽 んぉっ)
-        if (seg is None or np.median(lum[seg > 0]) < 128) and white_letters(lum, r.box):   # 열로 재면 두꺼운 검은 테두리를 글자로 봐 검게 그렸다(Kuramari 2쪽)
+        if (seg is None or np.median(lum[seg > 0]) < 128) and white_letters(lum, r.box, r.text_ja):   # 열로 재면 두꺼운 검은 테두리를 글자로 봐 검게 그렸다(Kuramari 2쪽)
             if r.lettering and r.color_fix != [255, 255, 255]:
                 page.lettering = None         # 다른 색으로 그려 둔 것은 다시 그린다
             r.color_fix, r.outline_fix = [255, 255, 255], [0, 0, 0]
