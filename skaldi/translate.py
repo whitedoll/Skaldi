@@ -14,6 +14,7 @@ from .ocr import OCR_MISMATCH
 from .order import apply_kinds, filler_allowed, sfx_allowed_in_bubble, sibling_sfx
 from .page import Page, Region
 from .rows import keep_printed
+from .terms import Term, find_terms, fix_wrong, missing_terms
 
 _ITEM = {
     "type": "object",
@@ -52,7 +53,7 @@ def _targets(page: Page) -> list[Region]:
             and not r.notes.startswith(OCR_MISMATCH)]
 
 
-def _system(cfg: Config, glossary: dict) -> str:
+def _system(cfg: Config, glossary: dict, terms: list[Term]) -> str:
     # 끝의 '한 줄 JSON': 들여쓴 JSON 은 빈칸과 줄바꿈도 토큰이라 답이 길어진다 (6쪽 2285 → 1568토큰)
     base = (
         f"당신은 {cfg.translate.source_lang} 만화를 {cfg.translate.target_lang}로 옮기는 전문 번역가다. "
@@ -70,7 +71,7 @@ def _system(cfg: Config, glossary: dict) -> str:
         "원문이 OCR 오류나 잘림으로 뜻을 알 수 없으면 unclear(ko에는 최선의 추정). "
         "각 항목을 같은 id로 돌려주고, 줄바꿈과 들여쓰기 없는 한 줄 JSON으로만 답하라."
     )
-    g = glossary_prompt(glossary)
+    g = glossary_prompt(glossary, terms)
     return base + ("\n\n" + g if g else "")
 
 
@@ -286,6 +287,51 @@ def _ask_failed(client, model: str, system: str, regions: list[Region], result: 
             kinds.setdefault(i, kind)
 
 
+def _fix_terms(terms: list[Term], r: Region, ko: str) -> str:
+    if r.said:
+        r.said = [(ja, fix_wrong(terms, ja, part)) for ja, part in r.said]
+    return fix_wrong(terms, r.text_ja, ko)
+
+
+def _ask_terms(client, model: str, system: str, regions: list[Region], result: dict[int, tuple[str, str]],
+               terms: list[Term]) -> None:
+    """단어집에 정한 낱말을 쓰지 않은 번역을 고친다. '고칠 표기'는 바로 바꾸고, 그래도 없으면 그 글만 다시 묻는다.
+
+    다시 물을 때는 첫 번역을 보여 주고 낱말만 바꾸게 한다(첫 답은 앞쪽 대사를 보고 옮겨 말투가 맞는다).
+    낱말이 들어가고 길이가 크게 늘지 않은 답만 받고, 아니면 첫 번역을 그대로 둔다."""
+    todo: dict[int, list[Term]] = {}
+    for r in regions:
+        ko, note = result.get(r.id, ("", "ok"))
+        if looks_refused(r.text_ja, ko):
+            continue
+        ko = _fix_terms(terms, r, ko)
+        result[r.id] = (ko, note)
+        need = missing_terms(terms, r.text_ja, ko)
+        if need and note == "ok":                       # 효과음·신음·불명확은 원본을 남긴다
+            todo[r.id] = need
+    again = [r for r in regions if r.id in todo]
+    for group in [again] if again and getattr(client, "slow_call", False) else [[r] for r in again]:
+        said = {r.id: r.said for r in group}
+        before = ("아래 번역은 정해 둔 낱말을 쓰지 않았다. 뜻·말투·길이는 그대로 두고 정한 낱말이 들어가게 고쳐 번역하라.\n"
+                  + "\n".join(f"{r.text_ja} → {result[r.id][0]} (넣을 낱말: {', '.join(t.ko for t in todo[r.id])})"
+                              for r in group) + "\n\n")
+        try:
+            answer, _ = _call(client, model, system, before, group, False)
+        except Exception:  # noqa: BLE001  다시 묻기에 실패하면 첫 답을 쓴다
+            for r in group:
+                r.said = said[r.id]
+            return
+        for r in group:
+            first, note = result[r.id]
+            ko = _fix_terms(terms, r, answer[r.id][0])
+            left = missing_terms(terms, r.text_ja, ko)
+            if (looks_refused(r.text_ja, ko) or len(left) >= len(todo[r.id])
+                    or len(ko) > 1.5 * len(first) + 8):
+                r.said = said[r.id]
+            else:
+                result[r.id] = (ko, note)
+
+
 def translate_page(cfg: Config, client, page: Page, glossary: dict, ask_kinds: bool = False,
                    memory: StoryMemory | None = None) -> None:
     """ask_kinds: 말풍선 밖 글자의 종류(대사/나레이션/라벨/효과음)도 같은 호출에서 묻는다.
@@ -293,7 +339,9 @@ def translate_page(cfg: Config, client, page: Page, glossary: dict, ask_kinds: b
     regions = _targets(page)
     if not regions:
         return
-    system = _system(cfg, glossary)
+    fixed = glossary.get("terms") or []
+    terms = find_terms(fixed, "\n".join(r.text_ja for r in regions))
+    system = _system(cfg, glossary, terms)
     before = memory.prompt([r.text_ja for r in regions]) if memory is not None else ""
     before = before + "\n\n" if before else ""
     models = [cfg.llm.translate_model] + [m for m in cfg.llm.translate_fallbacks if m != cfg.llm.translate_model]
@@ -318,6 +366,8 @@ def translate_page(cfg: Config, client, page: Page, glossary: dict, ask_kinds: b
         used.append(model)
         _ask_again(cfg, client, model, system, pending, result, kinds, ask_kinds)
         _ask_repeated(client, model, system, pending, result)
+        if terms:
+            _ask_terms(client, model, system, pending, result, terms)
         still: list[Region] = []
         for r in pending:
             ko, note = result.get(r.id, ("", "ok"))
@@ -362,5 +412,7 @@ def translate_page(cfg: Config, client, page: Page, glossary: dict, ask_kinds: b
         left = leftover_cjk(r.text_ko)
         if left and r.render:
             page.warnings.append(f"번역문에 일본어·한자가 남음 (id={r.id}): {left}")
+        for t in missing_terms(terms, r.text_ja, r.text_ko) if r.render and r.text_ko else []:
+            page.warnings.append(f"단어집 낱말이 번역에 없음 (id={r.id}): {t.ja[0]} → {t.ko}")
     sibling_sfx(page.regions)   # 번역 단계에서 효과음으로 확정된 것과 같은 말풍선의 짧은 조각도 묶는다
     page.models["translate"] = ",".join(used) if used else "-"

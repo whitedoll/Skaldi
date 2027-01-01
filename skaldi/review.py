@@ -34,6 +34,7 @@ from .config import Config
 from .llm import TOKENS, extract_json
 from .normalize import normalize_ko
 from .page import Page
+from .terms import Term, breaks_terms, find_terms, fix_wrong, terms_prompt
 from .providers import NAMES, call_cli, command, provider, sends_page, split_model
 
 STAGE = "Claude 검수"
@@ -627,7 +628,7 @@ def _call_ollama(cfg: Config, content: list[dict[str, Any]], schema: dict[str, A
     return data, usage, ""
 
 
-def review_page(cfg: Config, page: Page, original: Path, rendered: Path) -> ReviewResult:
+def review_page(cfg: Config, page: Page, original: Path, rendered: Path, terms: list[Term] | None = None) -> ReviewResult:
     """한 장을 검수한다. 실패하거나 거절하면 error 에 이유를 담아 돌려준다(번역은 그대로 둔다)."""
     rc = cfg.review
     pairs = _pairs(page)
@@ -643,6 +644,9 @@ def review_page(cfg: Config, page: Page, original: Path, rendered: Path) -> Revi
                                         scale=scale)
     text = _PROMPT.format(target=cfg.translate.target_lang, pairs=json.dumps(pairs, ensure_ascii=False),
                           extra_part=extra_part)
+    fixed = terms_prompt(find_terms(terms or [], "\n".join(r.text_ja for r in page.regions)))
+    if fixed:
+        text += "\n" + fixed + "\n"
     schema = _SCHEMA
     if provider(cfg) != "ollama":
         text += "\n" + _SPEAKERS_PART
@@ -663,7 +667,8 @@ def review_page(cfg: Config, page: Page, original: Path, rendered: Path) -> Revi
                         missed=[m for m in data.get("missed") or [] if isinstance(m, dict)], usage=usage)
 
 
-def apply_review(cfg: Config, page: Page, res: ReviewResult, original: Path | None = None) -> int:
+def apply_review(cfg: Config, page: Page, res: ReviewResult, original: Path | None = None,
+                 terms: list[Term] | None = None) -> int:
     """검수 결과를 page 에 반영한다. 고친 영역 수를 돌려준다.
 
     고친 번역은 apply_fixes 일 때만 text_ko 에 넣고, 원래 번역은 page.review 에 남겨 되돌릴 수 있게 한다.
@@ -673,7 +678,11 @@ def apply_review(cfg: Config, page: Page, res: ReviewResult, original: Path | No
     for f in res.fixes:
         r = by_id.get(f.get("id"))
         new = normalize_ko(str(f.get("ko") or "")).strip()
-        if r is None or not r.render or not new or new == r.text_ko:
+        if r is None or not r.render or not new:
+            continue
+        seen = str(f.get("ja") or "").strip() or r.text_ja
+        new = fix_wrong(terms or [], seen, new)
+        if new == r.text_ko or breaks_terms(terms or [], seen, r.text_ko, new):      # 단어집이 검수를 이긴다
             continue
         rec = {"id": r.id, "before": r.text_ko, "after": new, "why": str(f.get("why") or "")}
         ja = str(f.get("ja") or "").strip()           # 글자 조각을 보고 다시 읽은 원문(review_text.py)

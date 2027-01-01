@@ -14,6 +14,7 @@ from .config import Config
 from .glossary import glossary_prompt
 from .normalize import leftover_cjk, normalize_ko
 from .page import Page, Region
+from .terms import Term, breaks_terms, fix_wrong
 
 STAGE = "Claude 대사 다듬기"
 USD_PER_CHAR = 0.0000065        # 보내는 글자당 금액 어림(29,725자에 $0.187)
@@ -97,7 +98,7 @@ def _name_rules(names: list[dict[str, Any]]) -> list[tuple[str, str, str]]:
     return sorted(out, key=lambda t: -len(t[1]))
 
 
-def apply(book: list[tuple[str, Page]], data: dict[str, Any]) -> dict[str, list[dict[str, Any]]]:
+def apply(book: list[tuple[str, Page]], data: dict[str, Any], terms: list[Term] | None = None) -> dict[str, list[dict[str, Any]]]:
     """고침을 page 에 반영하고 쪽별 기록을 돌려준다. 이미 그려 둔 손글씨(page.lettering)는 다시 그려야 하므로 건드리지 않는다."""
     fixes = {(str(x.get("page")), x.get("id")): x for x in data.get("fixes") or [] if isinstance(x, dict)}
     rules = _name_rules([n for n in data.get("names") or [] if isinstance(n, dict)])
@@ -109,9 +110,10 @@ def apply(book: list[tuple[str, Page]], data: dict[str, Any]) -> dict[str, list[
             before, new, why = r.text_ko, r.text_ko, ""
             x = fixes.get((name, r.id))
             if x:
-                ko = normalize_ko(str(x.get("ko") or "")).strip()
+                ko = fix_wrong(terms or [], r.text_ja, normalize_ko(str(x.get("ko") or "")).strip())
                 limit = len(_one(before)) + max(4, int(0.3 * len(_one(before))))
-                if ko and not leftover_cjk(ko) and len(ko) <= limit and ko != _one(before):
+                if ko and not leftover_cjk(ko) and len(ko) <= limit and ko != _one(before) \
+                        and not breaks_terms(terms or [], r.text_ja, before, ko):       # 단어집이 이긴다
                     new, why = ko, str(x.get("why") or "")
             for ja, bad, good in rules:
                 if ja in _one(r.text_ja) and bad in new:
@@ -144,5 +146,5 @@ def polish(cfg: Config, book: list[tuple[str, Page]], glossary: dict) -> Polishe
         return Polished(error=err or "답 없음", usage=usage)
     if _one(str(data.get("skip") or "")):
         return Polished(skipped=_one(str(data["skip"])), usage=usage)
-    return Polished(changes=apply(book, data), usage=usage,
+    return Polished(changes=apply(book, data, glossary.get("terms")), usage=usage,
                     characters=[c for c in data.get("characters") or [] if isinstance(c, dict)])

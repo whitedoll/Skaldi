@@ -140,6 +140,7 @@ class Pipeline:
         self._letters: list[tuple[Path, Page]] = []   # 책 끝에서 손글씨를 그릴 장(대사 다듬기 뒤에 한꺼번에)
         self._book: dict[Path, Page] = {}     # 이번에 검수한 장(대사 다듬기에 쓴다)
         self._memory: StoryMemory | None = None   # 번역에 이어 줄 앞쪽 대사와 이름표(run 마다 새로)
+        self._terms: list = []                # 단어집(terms.py). run 마다 새로 읽는다
         self._wordless: dict[Path, str] = {}  # 대사 없는 뒷장 {장: 이유}. 원본을 두고 번역·검수를 건너뛴다
 
     # ---- lazy loaders -------------------------------------------------
@@ -834,6 +835,7 @@ class Pipeline:
         self._wordless = {}
         self._letters, self._book, self._text_pages = [], {}, 0
         self._memory = StoryMemory(self.cfg, glossary, self.out / "auto_names.json", fresh=force)
+        self._terms = glossary["terms"]                      # 검수가 고친 글에도 단어집을 지킨다
         self._glossary_text = glossary_prompt(glossary)      # 글자만 보내는 검수에 함께 준다
         book = list(images)
         first = (list_images(input_dir) or [None])[0]
@@ -1189,7 +1191,7 @@ class Pipeline:
 
         def one(item):
             src, page, rendered = item
-            return review_page(self.cfg, page, src, rendered)
+            return review_page(self.cfg, page, src, rendered, self._terms)
 
         if text_only:
             from .review_text import review_pages
@@ -1210,7 +1212,7 @@ class Pipeline:
                 self._mark(src, "review")         # 한도 때문에 못 했다: 번역은 그대로 두고 나중에 이어서
                 console.print(f"[cyan]{escape(src.name)}[/cyan] [yellow]{who} 검수 못 함(한도)[/yellow]")
                 continue
-            n = apply_review(self.cfg, page, res, original=src)
+            n = apply_review(self.cfg, page, res, original=src, terms=self._terms)
             line = usage_line(res.usage)
             console.print(f"[cyan]{escape(src.name)}[/cyan] " + escape(line or f"{who} 검수")
                           + f" · 고침 {len(page.review['fixes'])} · 색 {len(page.review['colors'])}"

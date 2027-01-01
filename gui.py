@@ -9,7 +9,8 @@
            '예약'은 같은 설정을 정한 시각(밤 등)에 순서대로 돌린다. Claude 한도에 걸리면 풀릴 때까지 기다렸다 이어서 한다
 탭 2 내보내기: 렌더 결과만 zip·폴더로 뽑기
 탭 3 검수: 페이지별 원본/결과 보기, 번역문·분류·그리기 여부를 표에서 고친 뒤 저장하고 다시 그리기
-탭 4 설정: config.yaml 을 고쳐 저장하기
+탭 4 단어집: 원문 낱말마다 번역을 고정하기(glossary.yaml 의 terms)
+탭 5 설정: config.yaml 을 고쳐 저장하기
 """
 from __future__ import annotations
 
@@ -34,6 +35,7 @@ from skaldi.page import Page
 from skaldi.pipeline import MANUAL_NOTE, Pipeline
 from skaldi.providers import CLAUDE_MODELS, installed, list_models
 from skaldi import schedule, window
+from skaldi.terms import Term, _words, check_terms, parse_terms, save_terms
 from skaldi.runner import SPEC_KEYS, estimate_spec, kill_all, run_job
 
 CFG = load_config()
@@ -385,6 +387,75 @@ def letter_info() -> str:
     return (f"내 GPU 의 {letter_model_name()} 이(가) 그린다(쪽당 약 8초, Claude 사용량 없음). 실패하거나 "
             "큰 글씨가 있는 장만 Claude 가 그리고, 검수를 껐거나 글자만 보내면 모두 로컬로 그린다. 끄면 모두 Claude 가 "
             "그린다(페이지 그림을 보내는 검수를 켰을 때만)")
+
+
+# ---------------------------------------------------------------- 단어집 탭
+TERM_COLS = ["사용", "원문 (쉼표로 여러 개)", "번역", "고칠 표기", "무시할 원문", "메모"]
+TERMS_BACKUP = ROOT / "logs" / "glossary.yaml.bak"
+
+
+def _terms_path() -> Path:
+    return CFG.abs(CFG.paths.glossary)
+
+
+def _term_rows(terms: list[Term]) -> list[list]:
+    return [[t.on, ", ".join(t.ja), t.ko, ", ".join(t.wrong), ", ".join(t.skip), t.memo] for t in terms]
+
+
+def _file_rows() -> list[list]:
+    import yaml
+
+    path = _terms_path()
+    data = yaml.safe_load(path.read_text(encoding="utf-8-sig")) if path.exists() else {}
+    return _term_rows(parse_terms((data or {}).get("terms")))
+
+
+def read_terms():
+    """(표, 불러온 표, 안내)"""
+    try:
+        rows = _file_rows()
+    except Exception as e:  # noqa: BLE001  손으로 고치다 틀린 파일이어도 화면은 떠야 한다
+        return gr.skip(), None, f"glossary.yaml 을 읽지 못했습니다: {e}"
+    return rows, rows, f"낱말 {len(rows)}개를 읽었습니다"
+
+
+def _table_rows(rows) -> list[list]:
+    """화면 표를 [[사용, 원문, …]] 로. 빈 칸은 빈 글로 바꾸고 다 빈 줄은 뺀다."""
+    out = []
+    for row in rows or []:
+        cells = ["" if c is None or c != c else str(c).strip() for c in [*row, *[""] * len(TERM_COLS)][:len(TERM_COLS)]]
+        if any(cells[1:]):
+            out.append([cells[0].lower() not in ("false", "0", "no"), *cells[1:]])
+    return out
+
+
+def add_term(rows, ja: str, ko: str):
+    """(표, 원문 칸, 번역 칸, 안내). 새 낱말을 표 맨 위에 넣는다."""
+    if not _words(ja) or not ko.strip():
+        return gr.skip(), ja, ko, "원문과 번역을 모두 적으세요"
+    return ([[True, ", ".join(_words(ja)), ko.strip(), "", "", ""], *_table_rows(rows)], "", "",
+            "표에 넣었습니다. 저장을 눌러야 적용됩니다")
+
+
+def save_term_table(rows, loaded):
+    """표를 검사해 glossary.yaml 에 저장한다. 돌려주는 값: 표, 불러온 표, 안내."""
+    rows = _table_rows(rows)
+    half = [r[1] or r[2] for r in rows if not (_words(r[1]) and r[2])]
+    if half:
+        return gr.skip(), gr.skip(), "저장하지 않았습니다. 원문과 번역을 모두 적어야 합니다: " + ", ".join(half)
+    terms = [Term(_words(ja), ko, _words(wrong), _words(skip), memo, on) for on, ja, ko, wrong, skip, memo in rows]
+    errors = check_terms(terms)
+    if errors:
+        return gr.skip(), gr.skip(), "저장하지 않았습니다.\n" + "\n".join(errors)
+    try:
+        if _file_rows() != loaded:
+            return gr.skip(), gr.skip(), ("저장하지 않았습니다. 그사이 다른 곳에서 glossary.yaml 이 바뀌었습니다. "
+                                          "'파일에서 다시 읽기'를 누른 뒤 다시 고치세요.")
+        save_terms(_terms_path(), terms, TERMS_BACKUP)
+    except Exception as e:  # noqa: BLE001
+        return gr.skip(), gr.skip(), f"저장하지 못했습니다: {e}"
+    rows = _term_rows(terms)
+    return rows, rows, f"낱말 {len(rows)}개를 저장했습니다. 다음 실행부터 적용됩니다(지금 도는 작업은 그대로)."
 
 
 # ---------------------------------------------------------------- 설정 탭
@@ -781,6 +852,29 @@ def build() -> gr.Blocks:
             rend_dd.change(load_page, [page_dd, rend_dd], [orig_img, out_img, table, warn])
             save_btn.click(save_and_render, [page_dd, rend_dd, table], [out_img, status])
 
+        with gr.Tab("단어집"):
+            gr.Markdown("원문에 이 낱말이 나오면 늘 정한 번역으로 옮긴다. 모든 작품에 적용되고, 고친 뒤 **저장**하면 다음 실행부터 쓴다.\n"
+                        "- **원문**: 적은 글자 그대로 찾는다. 히라가나·가타카나 표기는 쉼표로 함께 적는다(ちんこ, チンコ).\n"
+                        "- **고칠 표기**: 번역에 이 말이 나오면 정한 번역으로 바꾼다(아르바이트 → 알바). 비워도 된다.\n"
+                        "- **무시할 원문**: 원문 낱말이 다른 말의 일부일 때 건너뛴다(チンコ 가 든 パチンコ).\n"
+                        "- 잠시 끄려면 **사용**을 풀고, 지우려면 그 줄의 칸을 모두 비운다.")
+            with gr.Row():
+                term_ja = gr.Textbox(label="원문", placeholder="ちんこ, チンコ", scale=3)
+                term_ko = gr.Textbox(label="번역", scale=2)
+                term_add = gr.Button("표에 추가", scale=1)
+            term_tbl = gr.Dataframe(headers=TERM_COLS, datatype=["bool", "str", "str", "str", "str", "str"], type="array",
+                                    interactive=True, wrap=True, label="단어집",
+                                    column_widths=["8%", "26%", "14%", "24%", "16%", "12%"])
+            with gr.Row():
+                term_save = gr.Button("저장", variant="primary", scale=1)
+                term_reload = gr.Button("파일에서 다시 읽기", scale=1)
+            term_msg = gr.Textbox(label="상태", lines=2, max_lines=6, interactive=False)
+            term_loaded = gr.State(None)
+            gr.on([term_add.click, term_ja.submit, term_ko.submit], add_term, [term_tbl, term_ja, term_ko],
+                  [term_tbl, term_ja, term_ko, term_msg], queue=False)
+            term_reload.click(read_terms, None, [term_tbl, term_loaded, term_msg], queue=False)
+            term_save.click(save_term_table, [term_tbl, term_loaded], [term_tbl, term_loaded, term_msg], queue=False)
+
         with gr.Tab("설정"):
             gr.Markdown("`config.yaml` 의 내용이다. 고치고 **저장**하면 다음 실행부터 적용된다. `#` 뒤는 설명이고, "
                         "잘못 적은 값은 저장하지 않고 어디가 틀렸는지 알려 준다. 저장 직전 내용은 `logs/config.yaml.bak` 에 남는다. "
@@ -795,6 +889,7 @@ def build() -> gr.Blocks:
             cfg_save.click(save_config, [cfg_code, cfg_loaded],
                            [cfg_loaded, cfg_msg, out_box, letter_local_cb, *toggles], queue=False)
 
+        demo.load(read_terms, None, [term_tbl, term_loaded, term_msg], queue=False)
         demo.load(read_config, None, [cfg_code, cfg_loaded, cfg_msg], queue=False)
         demo.load(model_choices, None, [review_dd, translate_dd], show_progress="hidden")
     return demo

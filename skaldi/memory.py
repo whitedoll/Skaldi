@@ -42,6 +42,7 @@ class StoryMemory:
     def __init__(self, cfg: Config, glossary: dict, path: Path | None = None, fresh: bool = False):
         self.cfg = cfg
         self.fixed = {str(k): v for k, v in (glossary.get("names") or {}).items()}
+        self.fixed |= {w: t.ko for t in glossary.get("terms") or [] for w in t.ja}   # 단어집에 적은 이름도 묻지 않는다
         self.path = path
         self.names: dict[str, str] = {}
         self._asked: set[str] = set()
