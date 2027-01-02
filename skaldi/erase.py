@@ -2022,11 +2022,47 @@ def tinted_by_mask(img: np.ndarray, box: list[int], items: list[dict] | None) ->
     return _snap_color(fill), _snap_color(halo)
 
 
+def tinted_short(img: np.ndarray, box: list[int]) -> list[int] | None:
+    """열로 못 재는 서너 글자짜리 세로 글이 밝은 바탕의 유채색 글씨면 그 색, 아니면 None.
+
+    진한 보라·파랑은 밝기가 50 안팎이라 밝기만 보는 _halo_says_dark_on_white 가 검은 글자라 했다. 좁은 말풍선에서는
+    검은 테두리까지 글자로 재므로, 상자 가장자리에 닿은 조각은 뺀다(Takeda SS 2편 014·015쪽)."""
+    x1, y1, x2, y2 = _clip(box, img.shape[1], img.shape[0], 0)
+    crop = img[y1:y2, x1:x2]
+    if crop.size == 0 or not is_vertical_block(box):
+        return None
+    cols, _ = find_columns(crop)
+    if any(c.n >= 2 for c in cols):
+        return None                                 # 열로 잴 수 있으면 그쪽이 정한다
+    lum, (h, w) = _lum(crop), crop.shape[:2]
+    dark = (lum < 110).astype(np.uint8)
+    n, lab, st, _ = cv2.connectedComponentsWithStats(dark, connectivity=8)
+    ids = [i for i in range(1, n) if st[i][4] >= 0.005 * dark.size and st[i][0] > 0 and st[i][1] > 0
+           and st[i][0] + st[i][2] < w and st[i][1] + st[i][3] < h]
+    if not ids:
+        return None
+    tint = [i for i in ids if np.ptp(np.median(crop[lab == i], axis=0)) > 60]
+    area = lambda k: sum(int(st[i][4]) for i in k)  # noqa: E731
+    if area(tint) < max(0.03 * dark.size, 0.7 * area(ids)):       # 검은 글자에 색 있는 그림이 조금 섞인 곳은 검정이다
+        return None
+    glyph = np.isin(lab, tint)
+    px = crop[glyph]
+    color = np.median(px, axis=0)
+    if (np.abs(px.astype(float) - color).max(axis=1) < 50).mean() < 0.7:      # 글씨는 한 색이다. 그림은 여러 색이 섞인다
+        return None
+    near = cv2.dilate(glyph.astype(np.uint8), np.ones((9, 9), np.uint8)) > 0
+    ring = near & (cv2.dilate(glyph.astype(np.uint8), np.ones((5, 5), np.uint8)) == 0)
+    if ring.sum() < 30 or (lum[ring] > 200).mean() < 0.6:
+        return None
+    return _snap_color(color)
+
+
 def _columns_color(img: np.ndarray, r: Region) -> None:
-    """열 측정이 검은 글자·흰 테두리라고 분명히 말하면 획 측정 결과를 그것으로 바로잡는다."""
+    """열 측정이 검은 글자·흰 테두리라고 분명히 말하면 획 측정 결과를 그것으로 바로잡는다.
+    짧은 글은 밝기만 보고 검다고 한 것이라, 진한 보라·파랑이 아닌지 한 번 더 본다."""
     try:
         if columns_say_dark_on_white(img, r.box):
-            r.text_rgb, r.outline_rgb = [0, 0, 0], [255, 255, 255]
+            r.text_rgb, r.outline_rgb = tinted_short(img, r.box) or [0, 0, 0], [255, 255, 255]
     except Exception:  # noqa: BLE001
         pass
 

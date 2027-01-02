@@ -3,6 +3,7 @@
 실행: .venv/Scripts/python.exe -m unittest discover tests"""
 import sys
 import unittest
+from unittest import mock
 from pathlib import Path
 
 import numpy as np
@@ -223,6 +224,38 @@ class ShortEdges(unittest.TestCase):
             r = Region(id=0, kind="free_text", box=[0, 0, 400, 900])
             r.cols = [[c.x1, c.y1, c.x2, c.y2] for c in reversed(cols)]
             self.assertEqual(pipe._read_edges(Image.fromarray(img), r, cols, 44, ("本文", "本文"), Ocr())[0], text)
+
+
+class ShortTint(unittest.TestCase):
+    """서너 글자짜리 보라·파랑 글씨가 검정으로 그려지던 것."""
+
+    def page(self, color, border=True):
+        img = np.full((300, 110, 3), 255, np.uint8)
+        if border:                                  # 좁은 말풍선의 검은 테두리가 상자에 걸린다
+            img[:, :6] = img[:, -6:] = 0
+        for i in range(3):
+            y = 40 + 80 * i
+            img[y:y + 50, 30:80] = color
+            img[y + 10:y + 40, 40:70] = 255
+        return img
+
+    def color(self, img):
+        from skaldi.erase import _columns_color
+        r = Region(id=0, kind="bubble_text", box=[0, 0, 110, 300])
+        with mock.patch("skaldi.erase.find_columns", return_value=([], 0.0)):
+            _columns_color(img, r)
+        return r.text_rgb
+
+    def test_dark_tints_keep_their_color(self):
+        for c in ((97, 4, 134), (5, 30, 198)):
+            got = self.color(self.page(c))
+            self.assertLess(max(abs(a - b) for a, b in zip(got, c)), 12, got)
+
+    def test_black_stays_black(self):
+        self.assertEqual(self.color(self.page((0, 0, 0), border=False)), [0, 0, 0])
+        img = self.page((0, 0, 0), border=False)
+        img[8:30, 40:60] = (200, 30, 30)            # 옆에 붉은 그림이 조금 있어도 글자는 검다
+        self.assertNotEqual(self.color(img), [200, 30, 30])
 
 
 class ReviewGuard(unittest.TestCase):
