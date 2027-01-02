@@ -143,6 +143,7 @@ class Pipeline:
         self._terms: list = []                # 단어집(terms.py). run 마다 새로 읽는다
         self._wordless: dict[Path, str] = {}  # 대사 없는 뒷장 {장: 이유}. 원본을 두고 번역·검수를 건너뛴다
 
+        self._glossary: dict = {}             # 합친 용어집. 표지를 다시 그릴 때 준다
     # ---- lazy loaders -------------------------------------------------
     @property
     def detector(self) -> Detector:
@@ -877,6 +878,7 @@ class Pipeline:
             console.print(f"  앞장 {len(front)}장은 번역하지 않고 원본을 둡니다", style="dim")
             for p, why in front.items():
                 console.print(f"    {p.name}: {why}", style="dim", markup=False)
+        self._glossary = glossary
         console.print(f"[bold]{len(images)}장 처리, 렌더러: {', '.join(renderers)}[/bold]")
         cover_todo = (self.cfg.cover.enabled and first is not None and first in images and first in front)
         if self.cfg.cover.enabled and first is not None and first in images and first not in front:
@@ -1011,7 +1013,8 @@ class Pipeline:
                 title_ja, title_ko = big.text_ja, big.text_ko
         out, rec = redraw_cover(self.cfg, self.eraser, src, image, items, title_ja, title_ko,
                                 work=self.out if self.debug else None,
-                                log=lambda s: console.print(f"  {s}", markup=False), regions=regions)
+                                log=lambda s: console.print(f"  {s}", markup=False), regions=regions,
+                                glossary=self._glossary)
         if out is None:
             console.print(f"  [yellow]! 표지를 다시 그리지 못해 그대로 둡니다: {escape(str(rec.get('error')))}[/yellow]")
             if blocked(self.cfg, cm):

@@ -37,11 +37,13 @@ def glossary_paths(root_path: Path, source: Path | None, work: Path | None) -> l
 
 
 def load_glossary(*paths: Path | None) -> dict:
-    """여러 용어집 파일을 순서대로 합친다. names·terms 는 뒤에 오는 것이 덮어쓰고, style·notes 는 이어 붙인다."""
+    """여러 용어집 파일을 순서대로 합친다. names·terms·cover 는 뒤에 오는 것이 덮어쓰고, style·notes 는 이어 붙인다.
+    cover(표지 제목 지시)는 표지를 다시 그릴 때만 쓴다."""
     names: dict = {}
     styles: list[str] = []
     notes: list = []
     terms: list = []
+    cover = ""
     for p in paths:
         g = _load(p)
         names.update(g.get("names") or {})
@@ -49,7 +51,9 @@ def load_glossary(*paths: Path | None) -> dict:
             styles.append(g["style"].strip())
         notes += list(g.get("notes") or [])
         terms.append(parse_terms(g.get("terms")))
-    return {"names": names, "style": "\n".join(styles), "notes": notes, "terms": merge_terms(*terms)}
+        cover = str(g.get("cover") or "").strip() or cover
+    return {"names": names, "style": "\n".join(styles), "notes": notes, "terms": merge_terms(*terms),
+            "cover": cover}
 
 
 def glossary_prompt(g: dict, terms: list | None = None) -> str:

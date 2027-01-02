@@ -27,6 +27,7 @@ import numpy as np
 from PIL import Image
 
 from .config import Config
+from .glossary import glossary_prompt
 from .review import _image_block, call_model, usage_line
 
 STAGE = "Claude 표지"
@@ -365,9 +366,22 @@ def lettering_only(image: Image.Image, mask: np.ndarray) -> Image.Image:
     return Image.fromarray(out)
 
 
+def wrong_words(terms: list, title_ko: str, svg: str) -> list[tuple[str, str]]:
+    """표지에 쓴 '고칠 표기'들 (표기, 정한 번역). 표지 원문은 자주 틀리게 읽혀(弱男 → ザ男) 원문에 낱말이 있는지는 보지 않는다.
+    SVG 는 글자마다 <text> 를 따로 두고 같은 글자를 여러 번 겹치므로, 이어 붙인 뒤 겹친 글자를 하나로 줄여 찾는다."""
+    drawn = "".join(re.findall(r">([^<>]+)<", svg or ""))
+    def squeeze(s: str) -> str:
+        return re.sub(r"(.)\1+", r"\1", re.sub(r"\s", "", s))
+    title = re.sub(r"\s", "", title_ko or "")
+    drawn = squeeze(drawn)
+    # 금지 표기에도 같은 글자가 이어질 수 있어(하하) 그림 쪽은 같은 식으로 줄여서 비교한다
+    return [(w, t.ko) for t in terms for w in t.wrong
+            if (k := re.sub(r"\s", "", w)) and (k in title or squeeze(k) in drawn)]
+
+
 def redraw_cover(cfg: Config, eraser, src: Path, image: Image.Image, items: list[dict] | None,
                  title_ja: str = "", title_ko: str = "", work: Path | None = None,
-                 log=print, regions: list | None = None) -> tuple[Image.Image | None, dict[str, Any]]:
+                 log=print, regions: list | None = None, glossary: dict | None = None) -> tuple[Image.Image | None, dict[str, Any]]:
     """표지 한 장을 다시 그린다. (결과 그림 또는 None, 기록). 실패하면 None 과 이유를 돌려준다(원본을 둔다)."""
     cc = cfg.cover
     try:
@@ -412,6 +426,11 @@ def redraw_cover(cfg: Config, eraser, src: Path, image: Image.Image, items: list
     long_side = cc.image_long_side
     scale = min(1.0, long_side / max(w, h))
     hint = f"참고용 기계 번역: {title_ko}\n" if title_ko else ""
+    terms = (glossary or {}).get("terms") or []
+    if rules := glossary_prompt(glossary or {}):
+        hint += f"작품 용어집(제목·부제·띠 문구에 모두 반드시 따른다):\n{rules}\n"
+    if ask := (glossary or {}).get("cover"):
+        hint += f"이 표지에 대해 사용자가 정한 것(아래 다른 지시보다 우선한다):\n{ask}\n"
     spots = damaged_spots(a, np.asarray(clean), mask, core, min_px=int(0.0004 * w * h))
     # '반드시 덮어라' 로 쓰면 그 옆 배지까지 통째로 덮었다. 원본 제목이 걸쳤던 만큼만 걸치라고 한다
     spot_txt = (" 다음 자리(원래 크기 좌표 x1,y1,x2,y2)는 다른 그림의 가장자리가 제목 밑에 깔려 있던 곳이라 지운 뒤 얼룩이"
@@ -464,11 +483,14 @@ def redraw_cover(cfg: Config, eraser, src: Path, image: Image.Image, items: list
     from .lettering import FIX_SIDEWAYS, sideways
 
     rounds = max(1, cc.rounds)
-    n = 0
+    n, bad = 0, []
     while n < rounds:
         n += 1
         if n > 1:
             fix = FIX_SIDEWAYS if sideways(data["svg"]) else _AGAIN
+            if bad:
+                fix = ("반드시 고칠 것: 용어집이 금지한 낱말을 썼다 — " + ", ".join(f"'{x}' → '{y}'" for x, y in bad)
+                       + ". 제목·부제·띠 문구에서 모두 바꾼다.\n" + fix)
             logo = _compose(blank, data["svg"], font_files)
             # 전체 표지만 보여 주면 글자 질감 차이가 안 보여 '거의 그대로' 내곤 했다. 제목 자리를 확대해 나란히 보여 준다
             new, usage, err = call_model(cfg, [_image_block(letters, long_side), _image_block(logo, long_side),
@@ -481,7 +503,8 @@ def redraw_cover(cfg: Config, eraser, src: Path, image: Image.Image, items: list
                 log(f"  고치기 실패, 앞 회차 것을 쓴다: {err or (new or {}).get('notes', '빈 SVG')}")
                 break
             data = new
-        if n == rounds and sideways(data["svg"]) and rounds < cc.rounds + 1:
+        bad = wrong_words(terms, data.get("title_ko", ""), data["svg"])
+        if n == rounds and (bad or sideways(data["svg"])) and rounds < cc.rounds + 1:
             rounds += 1                               # 마지막 회차에도 글줄을 눕혔으면 한 번 더(규칙을 가끔 어긴다)
         try:
             cur = _compose(clean, data["svg"], font_files)
@@ -497,7 +520,10 @@ def redraw_cover(cfg: Config, eraser, src: Path, image: Image.Image, items: list
             d.mkdir(parents=True, exist_ok=True)
             (d / f"{src.stem}_round{n}.svg").write_text(data["svg"], encoding="utf-8")
     # 제목은 첫 회차 것을 믿는다(고치는 회차에서 '2차 수정' 같은 말을 넣기도 했다)
-    rec["title_ko"] = rec["rounds"][0]["title_ko"] if rec["rounds"] else data.get("title_ko", "")
+    titles = [r["title_ko"] for r in rec["rounds"]] or [data.get("title_ko", "")]
+    rec["title_ko"] = next((t for t in titles if not wrong_words(terms, t, "")), titles[0])
+    if bad:
+        log("  용어집이 금지한 낱말이 표지에 남았습니다: " + ", ".join(x for x, _ in bad))
     if work is not None and out is not None:
         clean.save(work / "cover" / f"{src.stem}_clean.png")
         (work / "cover" / f"{src.stem}.json").write_text(json.dumps(rec, ensure_ascii=False, indent=2), encoding="utf-8")
