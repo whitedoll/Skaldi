@@ -52,6 +52,7 @@ class Region(BaseModel):
     color_fix: list[int] | None = None        # Claude 검수가 원본을 보고 정한 글자 색. 있으면 측정값보다 우선
     outline_fix: list[int] | None = None      # 같은 검수의 외곽선 색(없으면 글자 색의 반대 밝기)
     plate: bool = False                       # 검은 붓 얼룩을 깐 손글씨 대사(inkplate.py). 얼룩은 남기고 그 안에 쓴다
+    veil: bool = False                        # 반투명 판에 쓴 외곽선 글씨(veil.py). 판은 남기고 획만 지우고 원문 색으로 쓴다
     lettering: str | None = None              # 'svg' 면 Pillow 대신 Claude 가 SVG 로 그린다(손글씨 외침·효과음, lettering.py)
     sound: bool | None = None                 # 효과음 분류 가운데 동작·사물 소리(もにゅ, ズプ)인가. None 이면 아직 안 물었다(letter_local.ask_sounds)
     needs_review: bool = False                # 원문이 불명확하거나 번역 모델이 뜻을 못 잡음 → 원본 유지
@@ -68,6 +69,7 @@ class Region(BaseModel):
     refused: bool = False                     # 번역 거부·순화 감지
     ocr_backend: str = ""
     ocr_conf: float | None = None             # 두 OCR 판독의 일치도(0~1). 낮으면 헛읽기이거나 글자가 아니다
+    readings: list[str] = Field(default_factory=list)   # 흘려 쓴 글이 다르게 읽힌 것들(veil.read_veil). 번역 모델에 함께 보낸다
     ocr_alt: str = ""                         # 재확인용 OCR(CharSpot)이 읽은 글
     notes: str = ""
 

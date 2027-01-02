@@ -188,8 +188,8 @@ class Pipeline:
             self._layout = KoharuLayout(self.cfg)
         return self._layout
 
-    def _moji_bubbles(self, image: Image.Image, page: Page) -> list[list[int]]:
-        """다른 글자 탐지 모델이 말풍선 글로 본 상자들. 꺼져 있거나 모델을 못 열면 빈 목록."""
+    def _moji_found(self, image: Image.Image, page: Page) -> list[tuple[list[int], bool]]:
+        """다른 글자 탐지 모델이 글자로 본 (상자, 말풍선 글로 봤나)들. 꺼져 있거나 모델을 못 열면 빈 목록."""
         lc = self.cfg.layout
         if not lc.moji or self._moji is False:
             return []
@@ -197,7 +197,8 @@ class Pipeline:
             if self._moji is None:
                 from .moji import MojiFinder, moji_model_path
                 self._moji = MojiFinder(moji_model_path(self.cfg))
-            return self._moji.bubbles(image, lc.moji_threshold)
+            from .moji import BUBBLE
+            return [(b, c == BUBBLE) for b, c in self._moji.find(image, lc.moji_threshold)]
         except Exception as e:  # noqa: BLE001
             self._moji = False
             page.warnings.append(f"moji 말풍선 찾기 실패, 이 단계 없이 계속합니다: {e}")
@@ -515,9 +516,15 @@ class Pipeline:
         # 남았다(test 011쪽 「はいっ……」 — 탐지 상자 안에 있었지만 나눈 뒤 어느 영역에도 안 들었다)
         if layout_items is not None and fill_bubbles:
             from .layout import BUBBLE_NOTE, missed_bubbles
+            found = self._moji_found(image, page)
             for box, bubble in missed_bubbles(layout_items, weak, [r.box for r in regions], np.asarray(image.convert("L")),
-                                              self._moji_bubbles(image, page)):
+                                              [b for b, inner in found if inner]):
                 regions.append(Region(id=len(regions), kind="bubble_text", box=box, bubble_box=bubble, notes=BUBBLE_NOTE))
+            if lc.veil:
+                from .veil import VEIL_NOTE, missed_veils
+                cand = found + [(d.box, False) for d in sorted(weak, key=lambda d: -d.score) if d.label == "text_bubble"]
+                for box in missed_veils(np.asarray(image), regions, cand):
+                    regions.append(Region(id=len(regions), kind="bubble_text", box=box, notes=VEIL_NOTE))
         if layout_items is not None and self._fill_outside():
             from .inkplate import blot, white_groups
             from .layout import OUTSIDE_NOTE, WHITE_NOTE, missed_outside
@@ -598,18 +605,38 @@ class Pipeline:
                 self._read_upright(image, page, ocr)
             except Exception as e:  # noqa: BLE001
                 page.warnings.append(f"기운 글 다시 읽기 실패: {e}")
+        if hasattr(ocr, "read_pair") and self.cfg.layout.veil:
+            from .layout import BUBBLE_NOTE
+            from .veil import VEIL_NOTE, look, read_veil, veiled
+            for r in page.regions:
+                if r.ocr_conf is None or r.says or r.kind != "bubble_text":
+                    continue
+                v = look(pixels, r)
+                if v is None and r.notes == BUBBLE_NOTE and not reads_as_text(r.text_ja, r.ocr_conf):
+                    # 말풍선 보충이 먼저 잡은 밝은 판 글. 이대로는 아래에서 버려진다(C101 008쪽 ビクーッ)
+                    if v := veiled(pixels, r.box, light=True):
+                        r.notes = VEIL_NOTE
+                if v is None:
+                    continue
+                try:
+                    (r.text_ja, r.ocr_alt), conf, r.readings = read_veil(ocr, pixels, v, (r.text_ja, r.ocr_alt))
+                    r.ocr_conf, r.cols = round(conf, 3), None
+                except Exception as e:  # noqa: BLE001
+                    page.warnings.append(f"반투명 판 글 다시 읽기 실패 (id={r.id}): {e}")
         if fill_bubbles:
             from .layout import BUBBLE_NOTE
+            from .veil import VEIL_NOTE
+            added = (BUBBLE_NOTE, VEIL_NOTE)
             for r in page.regions:
-                if r.notes == BUBBLE_NOTE and r.ocr_conf is not None and not reads_as_text(r.text_ja, r.ocr_conf):
+                if r.notes in added and r.ocr_conf is not None and not reads_as_text(r.text_ja, r.ocr_conf):
                     if again := reread_tight(ocr, image, r.box):
                         (r.text_ja, r.ocr_alt), r.ocr_conf = again[0], round(again[1], 3)
-            kept = [r for r in page.regions if r.notes != BUBBLE_NOTE or reads_as_text(r.text_ja, r.ocr_conf)]
+            kept = [r for r in page.regions if r.notes not in added or reads_as_text(r.text_ja, r.ocr_conf)]
             if len(kept) < len(page.regions):
                 page.regions = kept
                 for i, r in enumerate(kept):
                     r.id = i
-            if n := sum(r.notes == BUBBLE_NOTE for r in kept):
+            if n := sum(r.notes in added for r in kept):
                 console.print(f"  탐지기가 놓친 말풍선 글 {n}곳을 보탭니다", style="dim")
         if self._fill_outside():
             from .inkplate import blot
@@ -1165,6 +1192,10 @@ class Pipeline:
                     from .inkplate import mark_plates
                     if n := mark_plates(page, np.asarray(original)):
                         console.print(f"  {src.name}: 검은 얼룩을 깐 글 {n}곳은 얼룩을 남기고 씁니다", style="dim", markup=False)
+            if self.cfg.layout.veil:
+                from .veil import mark_veils
+                if n := mark_veils(page, np.asarray(Image.open(src).convert("RGB"))):
+                    console.print(f"  {src.name}: 반투명 판 글 {n}곳은 판을 남기고 씁니다", style="dim", markup=False)
             if alone and (n := LL.mark(self.cfg, page, Image.open(src))):
                 console.print(f"  {src.name}: 효과음·신음 {n}곳은 로컬 손글씨로 그립니다", style="dim", markup=False)
             # 지우기·렌더링 단계 경고는 이번 실행에서 다시 만들어지므로 옛것을 지운다

@@ -427,7 +427,7 @@ def _drawable(page: Page) -> list[Region]:
     from .normalize import leftover_cjk
 
     return [r for r in page.regions
-            if r.category in ("sfx", "filler") and (not r.render or r.lettering) and not r.needs_review and not r.plate
+            if r.category in ("sfx", "filler") and (not r.render or r.lettering) and not r.needs_review and not r.plate and not r.veil
             and r.notes != "수동 지정" and re.search(r"\w", r.text_ja) and re.search(r"\w", r.text_ko)
             and not leftover_cjk(r.text_ko)]
 

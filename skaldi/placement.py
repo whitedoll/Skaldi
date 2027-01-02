@@ -57,7 +57,7 @@ def free_false_bubbles(page: Page, img: np.ndarray) -> int:
         return 0
     seg, n = bubble_masks(page.layout, img.shape[:2]), 0
     for r in page.regions:
-        if r.plate or not (r.render and r.kind == "bubble_text" and r.erase == "white" and not r.lettering):
+        if r.plate or r.veil or not (r.render and r.kind == "bubble_text" and r.erase == "white" and not r.lettering):
             continue
         if bubble_for(r.box, seg, 0.3) is not None:
             continue

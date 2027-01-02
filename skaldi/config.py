@@ -170,6 +170,8 @@ class LayoutCfg(BaseModel):
     outside_min: float = 0.6
     # 검은 붓 얼룩을 바탕에 깐 손글씨 대사는 얼룩을 말풍선처럼 남기고 그 안에 쓴다(inkplate.py)
     ink_plate: bool = True
+    # 반투명한 판에 쓴 외곽선 글씨(검은 판의 분홍 글씨 등)를 보태고, 판은 남긴 채 획만 지워 원문 색으로 쓴다(veil.py)
+    veil: bool = True
     plate_min: float = 0.5              # 얼룩 글을 보탤 때 두 판독 일치도의 하한(얼룩이 글이라는 근거라 outside_min 보다 낮다)
     # 두 모델이 모두 놓친 손글씨 말풍선(あっ, はぁ)을 만화 글자 탐지 모델(moji)로 한 번 더 찾는다. CPU 로 장당 약 0.5초
     moji: bool = True

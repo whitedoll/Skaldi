@@ -40,6 +40,10 @@ class MojiFinder:
 
     def bubbles(self, img: Image.Image, conf: float) -> list[list[int]]:
         """말풍선 글로 본 글자 상자 [x1, y1, x2, y2] 들. 점수가 높은 것부터, 겹친 것은 하나만."""
+        return [b for b, c in self.find(img, conf) if c == BUBBLE]
+
+    def find(self, img: Image.Image, conf: float) -> list[tuple[list[int], int]]:
+        """종류를 가리지 않은 (글자 상자, 종류) 들."""
         from .detect import iou
 
         W, H = img.size
@@ -56,4 +60,4 @@ class MojiFinder:
                  min(W, int((cx + w / 2) * W)), min(H, int((cy + h / 2) * H))]
             if b[2] > b[0] and b[3] > b[1] and all(iou(b, k) <= 0.6 for k, _ in kept):
                 kept.append((b, int(cls[i])))
-        return [b for b, c in kept if c == BUBBLE]
+        return kept

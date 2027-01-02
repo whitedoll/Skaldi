@@ -137,13 +137,20 @@ def split_quotes(text: str) -> list[str]:
 def _prompt(regions: list[Region]) -> str:
     """번호는 영역 id 가 아니라 나열한 차례(0, 1, 2…)다. id 는 칸 순서와 어긋날 수 있는데, 뒤바뀐 번호(…5, 7, 6)로
     보내면 두 말풍선에 걸친 문장의 내용을 옆 번호에 몰아 담았다(실측 한 쪽 25번: id 6번, 차례 0번)."""
-    lines = [f"[{i}] {r.text_ja}" for i, r in enumerate(regions)]
+    lines = [f"[{i}] {r.text_ja}" + (f"  (흘려 쓴 글씨. 다른 판독: {' / '.join(r.readings)})" if r.readings else "")
+             for i, r in enumerate(regions)]
     hints = []
     for cat in ("narration", "label", "sfx"):
         ids = [i for i, r in enumerate(regions) if r.category == cat]
         if ids:
             hints.append(f"{_CAT_KO[cat]} 항목: {ids}")
     hint = ("\n(" + " / ".join(hints) + ". 나머지는 대사)") if hints else ""
+    if any(r.readings for r in regions):
+        hint += ("\n'다른 판독' 은 같은 글을 기계가 다르게 읽은 것이다. 여러 판독 가운데 장면에 맞고 말이 되는 하나를 골라 그것만 번역하라. "
+                 "판독이 갈린다고 unclear 로 답하지 말라. "
+                 # 이 말이 없으면 マ゛ンゴ 를 '망고' 로 옮기거나 unclear 로 답했다(C101 016쪽: 6번 중 6번 → 4번 중 0번)
+                 "이런 글씨는 혀가 풀린 말투라 맑은소리가 탁한 소리로 바뀐 말이 많다(イク→イグ, マンコ→マンゴ, チンコ→チンゴ). "
+                 "원래 낱말로 되돌려 뜻을 옮기고, 고른 판독의 낱말은 빠뜨리지 말라. はらむ 는 '임신하다' 다.")
     return ("다음 원문을 번역하라." + hint + "\n\n" + "\n".join(lines)
             + '\n\ntranslations: {"id번호": {"ko": 번역, "note": 종류}} 꼴로, 번호마다 그 번호의 원문만 번역해 넣어라.')
 
@@ -178,7 +185,7 @@ def _call(client, model: str, system: str, before: str, regions: list[Region], a
     """({영역 id: (번역, note)}, {영역 id: 종류}). 종류는 ask_kinds 일 때 말풍선 밖 글자 것만 온다.
 
     여러 사람의 말이 든 영역은 말마다 번호를 따로 줘서 묻고(split_quotes), 답을 다시 한 영역으로 합친다."""
-    slots = [r.model_copy(update={"text_ja": part}) for r in regions
+    slots = [r.model_copy(update={"text_ja": part, "readings": r.readings if part == r.text_ja else []}) for r in regions
              for part in ([s.ja for s in r.says] if r.says else split_quotes(r.text_ja))]
     free = [i for i, s in enumerate(slots) if s.kind == "free_text"] if ask_kinds else []
     prompt = before + _prompt(slots) + (_kinds_prompt(free) if free else "")

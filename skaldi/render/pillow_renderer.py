@@ -74,7 +74,7 @@ class PillowRenderer:
         rc = self.cfg.render
         if r.plate and "plate" in rc.fonts:
             return str(self.cfg.abs(Path(rc.fonts["plate"]))), 1.0
-        key = "hand" if rc.hand_dialogue and r.handwritten and r.kind == "bubble_text" else "gothic"
+        key = "hand" if r.veil or (rc.hand_dialogue and r.handwritten and r.kind == "bubble_text") else "gothic"
         path, scale = rc.fonts.get(key), rc.font_scale.get(key, 1.0)
         if not path:
             return self.font_path, 1.0
@@ -101,6 +101,8 @@ class PillowRenderer:
                 return fill, tuple(r.outline_fix)
             lum = 0.299 * fill[0] + 0.587 * fill[1] + 0.114 * fill[2]
             return fill, ((0, 0, 0) if lum > 128 else (255, 255, 255))
+        if r.veil and r.text_rgb and r.outline_rgb:    # 획과 외곽선을 직접 잰 색이다. 밝기로 뒤집지 않는다
+            return tuple(r.text_rgb), tuple(r.outline_rgb)
         base_fill = (255, 255, 255) if r.text_color == "white" else (0, 0, 0)
         base_stroke = (0, 0, 0) if r.text_color == "white" else (255, 255, 255)
         if rc.match_color and r.text_rgb and max(r.text_rgb) - min(r.text_rgb) > 40:
@@ -132,9 +134,9 @@ class PillowRenderer:
         for r in todo:
             r.placed = None
         self.voices = {}
-        for r in (r for r in todo if r.plate):          # 검은 얼룩을 깐 글은 얼룩을 채우는 크기로 그 안에 쓴다
+        for r in (r for r in todo if r.plate or r.veil):          # 검은 얼룩을 깐 글은 얼룩을 채우는 크기로 그 안에 쓴다
             self._draw_region(img, r, page, base, minimum)
-        todo = [r for r in todo if not r.plate and not self._draw_rows(img, page, r, original)]
+        todo = [r for r in todo if not r.plate and not r.veil and not self._draw_rows(img, page, r, original)]
         if rc.free_place:
             todo = self._draw_free(img, clean, original, page, todo)
         if rc.match_color:                              # 옮기지 않고 상자 안에 쓸 글. 여러 사람의 말이면 말마다 원문 색으로
@@ -475,7 +477,7 @@ class PillowRenderer:
         on_art = r.kind == "free_text" or r.text_color == "outline"
         ratio = rc.stroke_ratio if on_art else rc.bubble_stroke_ratio
         font_path, fscale = self.pick_font(r)
-        if r.plate:                                 # 원문도 얼룩을 꽉 채운다. 흰 외곽선이 검은 바탕과 글자를 가른다
+        if r.plate or r.veil:                       # 원문도 얼룩을 꽉 채운다. 흰 외곽선이 검은 바탕과 글자를 가른다
             ratio, base, r.src_font_size = PLATE_STROKE, int(PLATE_MAX * page.height), None
         else:
             base = self._base_for(r, base)
@@ -509,7 +511,7 @@ class PillowRenderer:
             size, lines, overflow = fit_text(r.text_ko, font_path, box_w, box_h, base, minimum,
                                              rc.line_spacing, fallback=self.fallback_path, word_minimum=word_min)
             # 얼룩 글은 줄 끝에 매단 ♥ 와 흰 외곽선까지 얼룩 안에 들어야 한다(좁은 얼룩에서 글이 밖으로 나갔다)
-            if r.plate:
+            if r.plate or r.veil:
                 size, lines, overflow = self._fit_plate(r.text_ko, font_path, box_w, box_h, base, minimum, ratio) or (
                     size, lines, overflow)
         r.font_size, r.overflow = size, overflow

@@ -19,6 +19,7 @@ from .columns import dominant_colors, find_columns, glyph_size, ink_glyph_mask, 
 from .config import Config
 from .handwriting import is_handwritten
 from .inkplate import blot, inner_box, wipe
+from .veil import Veiled, look as veil_look, write_box
 from .layout import BUBBLE_NOTE, bubble_for, bubble_masks, closed_strokes, limit_to_text, paint_flat, stroke_grow, text_mask
 from .order import _SOLID_MARKS, pixel_style_check
 from .page import Page, Region
@@ -934,6 +935,14 @@ class Eraser:
                     r.plate = False
                 else:
                     plates[id(r)] = m
+        veils: dict[int, Veiled] = {}              # id(r) → 반투명 판 글의 획. 판은 두고 획만 지운다
+        for r in page.regions:
+            if r.veil and r.render and not r.lettering:
+                if v := veil_look(src, r):
+                    veils[id(r)] = v
+                else:
+                    r.veil = False
+        own = plates.keys() | veils.keys()         # 자리와 지울 획을 스스로 아는 글
         if self.cfg.render.free_place:
             free_false_bubbles(page, img)
 
@@ -941,7 +950,7 @@ class Eraser:
         orig_gray = cv2.cvtColor(img, cv2.COLOR_RGB2GRAY)
         if self.cfg.render.hand_dialogue:
             for r in page.regions:                # 획 굵기로 손글씨 후보를 고르고 인쇄 글꼴과 견줘 확정한다
-                if r.render and not r.lettering and r.kind == "bubble_text" and (r.style == "hand" or r.erase == "lama"):
+                if r.render and not r.lettering and id(r) not in own and r.kind == "bubble_text" and (r.style == "hand" or r.erase == "lama"):
                     is_handwritten(orig_gray, r)
         pixel_style_check(orig_gray, page)        # 획이 고른 글자는 모델 판정과 달라도 인쇄체로
         col_colors: dict[int, tuple] = {}          # id(r) → 열로 잰 (채움 색, 둘레 색)
@@ -951,7 +960,7 @@ class Eraser:
         slanted = self._slanted(page, orig_gray)   # id(r) → 기운 가로 글줄(핸드폰 화면의 채팅, 간판, 쪽지)
         for r in page.regions:
             r.angle, r.rot_box = 0.0, None
-            if id(r) in plates:
+            if id(r) in own:
                 r.writing, r.glyph_px = "auto", None
                 continue
             if id(r) in slanted:
@@ -986,6 +995,11 @@ class Eraser:
             if id(r) in plates:
                 r.style, r.handwritten, r.text_color = "hand", True, "black"
                 r.target_box = inner_box(plates[id(r)], r.box)
+                continue
+            if v := veils.get(id(r)):
+                r.style, r.handwritten, r.text_color = "hand", True, "outline"
+                r.text_rgb, r.outline_rgb, r.target_box = v.fill, v.outline, write_box(v)
+                lama_mask[v.mask] = 255
                 continue
             if self.cfg.render.match_color or self.cfg.render.match_style:
                 try:
@@ -1090,7 +1104,7 @@ class Eraser:
         tilted: dict[int, tuple[float, float, float, float]] = {}     # id(r) → 세운 말풍선 상자
         bubbles = bubble_masks(page.layout, (h, w)) if self.cfg.layout.body else []
         for r in page.regions:
-            if id(r) in plates or not (r.render and r.erase == "white" and r.kind == "bubble_text"):
+            if id(r) in own or not (r.render and r.erase == "white" and r.kind == "bubble_text"):
                 continue
             try:
                 # 분할 모델이 잡은 말풍선이 있으면 그 윤곽을 쓴다. 색으로 채워 나가면 망점·반투명·빗금에서
@@ -1111,17 +1125,20 @@ class Eraser:
             except Exception as ex:  # noqa: BLE001
                 page.warnings.append(f"말풍선 넓히기 실패 (id={r.id}): {ex}")
         for r in page.regions:
-            if r.render and r.kind == "bubble_text" and r.erase == "lama" and not r.lettering and id(r) not in plates:
+            if r.render and r.kind == "bubble_text" and r.erase == "lama" and not r.lettering and id(r) not in own:
                 r.body_box = list(r.box)            # 비치는 말풍선은 안쪽을 잴 수 없다. 원문 글자가 차지한 자리는 테두리에 닿지 않는다
         # 어두운 판에 가로로 쓴 흰 글은 원문 상자에 그대로 쓴다. 제목과 본문이 한 말풍선 상자에 들면 둘 다 그 가운데로
         # 몰려 겹쳤다(Takeda SS 2편 009쪽: 제목이 356px 아래로)
         for r in page.regions:
-            if r.render and r.erase != "none" and not r.lettering and id(r) not in plates:
+            if r.render and r.erase != "none" and not r.lettering and id(r) not in own:
                 x1, y1, x2, y2 = _clip(r.box, w, h, 0)
                 if light_rows_on_dark(src[y1:y2, x1:x2]):
                     r.target_box, r.body_box, r.text_color = [x1, y1, x2, y2], None, "white"
                     r.text_rgb, r.outline_rgb = [255, 255, 255], None
         assign_target_boxes(page, self.cfg)
+        for r in page.regions:                    # 그림 위 이웃 글과 상자가 겹쳐도 판 글은 판을 다 쓴다(C101 016쪽: 절반만 썼다)
+            if v := veils.get(id(r)):
+                r.target_box = write_box(v)
         try:
             assign_polygons(page, self.cfg, gray)
         except Exception as ex:  # noqa: BLE001
