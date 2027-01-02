@@ -11,7 +11,7 @@ from PIL import Image, ImageDraw, ImageFont
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from skaldi.columns import Column, drop_ghosts, light_rows_on_dark, short_edges  # noqa: E402
+from skaldi.columns import Column, drop_ghosts, light_rows_on_dark, short_edges, stands_in_columns  # noqa: E402
 from skaldi.config import load_config  # noqa: E402
 from skaldi.erase import Eraser, _tinted  # noqa: E402
 from skaldi.page import Page, Region  # noqa: E402
@@ -224,6 +224,30 @@ class ShortEdges(unittest.TestCase):
             r = Region(id=0, kind="free_text", box=[0, 0, 400, 900])
             r.cols = [[c.x1, c.y1, c.x2, c.y2] for c in reversed(cols)]
             self.assertEqual(pipe._read_edges(Image.fromarray(img), r, cols, 44, ("本文", "本文"), Ocr())[0], text)
+
+
+class ManyColumns(unittest.TestCase):
+    """열이 열 줄을 넘는 대사는 통째로 못 읽는다. 열마다 잘 읽고도 버려 원문이 남던 것."""
+
+    def block(self, turned):
+        img = np.full((700, 700, 3), 255, np.uint8)
+        for c in range(9):                          # 세로쓰기: 열 사이(70)가 글자 사이(46)보다 넓다
+            for i in range(14 - c % 3):
+                y, x = 20 + 46 * i, 40 + 70 * c
+                img[y:y + 40, x:x + 40] = 0
+                img[y + 12:y + 28, x + 12:x + 28] = 255
+        return np.ascontiguousarray(img.transpose(1, 0, 2)) if turned else img
+
+    def test_only_upright_text_stands_in_columns(self):
+        self.assertTrue(stands_in_columns(self.block(False)))
+        self.assertFalse(stands_in_columns(self.block(True)))
+
+    def test_rescue_needs_failed_whole_and_sure_columns(self):
+        from skaldi.ocr import columns_rescue
+        good = "面白くないだろう。でも役に立てば考えてやるよ"
+        self.assertTrue(columns_rescue((good, good), 0.09))
+        self.assertFalse(columns_rescue((good, good), 0.7))         # 통째로도 꽤 읽혔으면 원래 기준을 따른다
+        self.assertFalse(columns_rescue((good, good[::-1]), 0.09))
 
 
 class ShortTint(unittest.TestCase):

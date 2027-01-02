@@ -199,6 +199,15 @@ def columns_fit(by_col: tuple[str, str], whole: tuple[str, str], conf: float) ->
             and max(ocr_agreement(by_col[0], w) for w in whole) >= COLUMNS_SAME)
 
 
+def columns_rescue(by_col: tuple[str, str], conf: float) -> bool:
+    """통째 판독이 아예 실패했을 때(일치도 conf) 열마다 읽은 판독을 믿을 만한가. 분명한 세로글에만 묻는다.
+
+    열이 열 줄을 넘으면 통째로 읽은 두 글이 다 엉망이라 columns_fit 이 바로 읽은 글까지 버렸다(Takeda SS 2편 013쪽:
+    통째 0.09, 열마다 0.98, 둘의 비슷함 0.61). 모든 책의 넓은 상자에서 견주니 바로 읽은 세로글은 0.98 이상,
+    뒤섞인 가로글은 0.92 이하, 글자가 아닌 그림은 0.43 이하였다."""
+    return conf < 0.5 and ocr_agreement(*by_col) >= COLUMNS_SURE
+
+
 # 긴 글은 한두 마디를 지어내거나 빠뜨려도 일치도가 0.8 을 넘는다. 이 값 미만이면 열마다 읽어 견준다
 COLUMNS_RECHECK = 0.96
 COLUMNS_SURE = 0.95     # 이때 열마다 읽은 두 판독끼리 이만큼은 맞아야 바꾼다

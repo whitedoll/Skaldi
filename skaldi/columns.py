@@ -292,6 +292,27 @@ def color_groups(cols: list[Column]) -> list[list[Column]]:
     return groups
 
 
+def stands_in_columns(rgb: np.ndarray) -> bool:
+    """여러 열이 늘어선 세로쓰기가 분명한가. 세로글은 열 사이가 비고, 가로글은 줄 사이가 빈다.
+
+    가로글도 열로 잘라 재면 열이 나오므로, 글자가 있는 범위에서 빈 세로 띠가 빈 가로 띠보다 뚜렷이 많은지 본다
+    (Takeda SS 2편 013쪽 16열. 뒤섞여 읽힌 가로글은 거꾸로이거나 비슷했다)."""
+    cols, g = find_columns(rgb)
+    cols = drop_ghosts(cols, g)
+    if len(cols) < 5:
+        return False
+    zone = np.zeros(rgb.shape[:2], bool)
+    for c in cols:
+        zone[c.y1:c.y2, c.x1:c.x2] = True
+    ink = zone & (rgb.astype(np.float32) @ np.array([0.299, 0.587, 0.114], np.float32) < 110)
+    ys, xs = np.where(ink)
+    if len(ys) < 50:
+        return False
+    ink = ink[ys.min():ys.max() + 1, xs.min():xs.max() + 1]
+    empty = lambda p: float((p < 0.1 * p.mean()).mean())  # noqa: E731
+    return empty(ink.sum(0)) - empty(ink.sum(1)) >= 0.2
+
+
 def is_vertical_block(box: list[int]) -> bool:
     """세로쓰기 글자 덩어리로 볼 만큼 세로로 긴가."""
     return (box[3] - box[1]) >= 1.3 * (box[2] - box[0])

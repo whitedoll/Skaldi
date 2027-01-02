@@ -13,7 +13,7 @@ from rich.console import Console
 from rich.markup import escape
 
 from .config import Config
-from .columns import clip_to_panel, column_boxes, dash_ends, dedupe_overlap, drop_ghosts, short_edges, is_vertical_block, merge_free_columns, merge_unquoted, split_by_color
+from .columns import clip_to_panel, column_boxes, dash_ends, dedupe_overlap, drop_ghosts, short_edges, is_vertical_block, stands_in_columns, merge_free_columns, merge_unquoted, split_by_color
 from .columns import measure as measure_columns
 from .debug import debug_image
 from .detect import Detector, attach_bubbles
@@ -24,7 +24,7 @@ from .glossary import glossary_paths, glossary_prompt, load_glossary
 from .handwriting import is_handwritten
 from .llm import TOKENS, make_client
 from .rows import find_rows, group_says, keep_printed
-from .ocr import COLUMNS_RECHECK, columns_better, columns_fit, cross_check, crop_region, dots_over_strokes, drop_added_close, make_ocr, ocr_agreement, only_dots_added, reads_as_speech, reads_as_text, reread_tight, upright_better
+from .ocr import COLUMNS_RECHECK, columns_better, columns_fit, columns_rescue, cross_check, crop_region, dots_over_strokes, drop_added_close, make_ocr, ocr_agreement, only_dots_added, reads_as_speech, reads_as_text, reread_tight, upright_better
 from .memory import StoryMemory
 from .order import classify_styles, order_and_classify, order_by_panels, pixel_style_check, pixel_styles
 from .page import Page, Region
@@ -572,7 +572,9 @@ class Pipeline:
                     elif conf < self.cfg.ocr.min_confidence:
                         # 열이 많아 옆으로 넓은 상자는 통째로 읽으면 말을 되풀이하거나 빠뜨린다(Takeda SS 117쪽: 12열)
                         by_col = self._read_columns(image, r, ocr)
-                        if by_col and columns_fit(by_col, (r.text_ja, r.ocr_alt), conf):
+                        x1, y1, x2, y2 = r.box
+                        if by_col and (columns_fit(by_col, (r.text_ja, r.ocr_alt), conf) or (
+                                columns_rescue(by_col, conf) and stands_in_columns(pixels[y1:y2, x1:x2]))):
                             (r.text_ja, r.ocr_alt), conf = by_col, ocr_agreement(*by_col)
                         else:
                             r.cols = None           # 가로로 쓴 글일 수 있다
