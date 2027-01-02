@@ -211,11 +211,15 @@ render:
   bold_stroke_ratio: 0.19       # 획 폭(거리변환 능선 중앙값×2)/글자 크기 가 이 값 이상이면 굵은 글씨로 봄
   fonts:                        # 용도 → 폰트 파일 (없는 항목은 paths.font 로 대체)
     gothic: fonts/NanumSquareRoundB.ttf
-    hand: fonts/NanumPenScript-Regular.ttf      # 붓 서체는 한글이 뭉개져 펜 서체를 씀
+    hand: fonts/HakgyoansimMindeulleholssi-Regular.ttf   # 학교안심 민들레홀씨. 높이·기울기가 들쭉날쭉한 손글씨
     fallback: fonts/NanumSquareRoundB.ttf   # 손글씨 폰트에 없는 ♥ 〜 … 를 대신 그림
     plate: fonts/sfx/Jua-Regular.ttf        # 검은 얼룩 위 손글씨 대사(layout.ink_plate). 가는 펜 글씨는 얼룩에 묻힌다
   font_scale:                   # 폰트별 크기 보정
     hand: 1.42
+  font_bold:                    # 폰트별 획 굵히기(한쪽으로 불리는 폭/글자 크기). 0 이면 원래 굵기
+    hand: 0.016
+  font_skip:                    # 자형이 있어도 fallback 글꼴로 그릴 글자. 민들레홀씨의 하트는 리본처럼 생겨 둥근 하트를 쓴다
+    hand: "♥♡❤"
 
 anytext:
   repo: tolgacangoz/anytext

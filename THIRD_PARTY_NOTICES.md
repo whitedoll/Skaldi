@@ -90,10 +90,13 @@ Claude 와 Gemini 는 외부 서비스이며, 각 서비스의 이용 약관을 
 
 모두 **SIL Open Font License 1.1** 이다. 전문은 같은 폴더의 `OFL-<이름>.txt` 에 있다. 글꼴 파일만 따로 파는 것은 안 된다.
 
-- `fonts/`: 나눔고딕, 나눔명조, 나눔손글씨 붓, 나눔손글씨 펜, 나눔스퀘어라운드, Noto Sans KR
+- `fonts/`: 나눔고딕, 나눔명조, 나눔손글씨 붓, 나눔손글씨 펜, 나눔스퀘어라운드, Noto Sans KR, 학교안심 민들레홀씨
 - `fonts/sfx/`: Black Han Sans, Do Hyeon, Dokdo, Gaegu, Jua, Nanum Brush Script
 - 나눔스퀘어라운드는 받은 곳에 라이선스 파일이 없었다. `OFL-NanumSquareRound.txt` 는 글꼴 파일 안의 저작권 표시에
   OFL 1.1 전문을 붙여 만든 것이다. OFL 표기는 산돌구름 글꼴 안내에서 확인했다(네이버 공식 안내 페이지로는 확인하지 못했다).
+- 학교안심 민들레홀씨는 2027-01-02 에 한국교육학술정보원(KERIS)의
+  [배포 페이지](https://copyright.keris.or.kr/wft/fntDwnldView?fntGrpId=GFT202509240000000000003)에서 받았다. OFL 표기는 그 페이지에서
+  확인했다. 받은 zip 에 라이선스 파일이 없어 글꼴 안의 저작권 표시에 OFL 1.1 전문을 붙여 두었다. 글꼴 파일은 고치지 않았다.
 
 ## 에이전트 스킬 (`.agents/skills/`)
 

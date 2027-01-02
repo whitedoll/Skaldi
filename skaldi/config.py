@@ -145,6 +145,8 @@ class RenderCfg(BaseModel):
     match_color: bool = True            # 원문 획·외곽선 색을 따라감
     fonts: dict[str, str] = Field(default_factory=dict)        # {gothic, hand, fallback}
     font_scale: dict[str, float] = Field(default_factory=dict) # 폰트별 크기 보정 (손글씨체는 작게 보여서 키움)
+    font_bold: dict[str, float] = Field(default_factory=dict)  # 폰트별 획 굵히기. 한쪽으로 불리는 폭/글자 크기
+    font_skip: dict[str, str] = Field(default_factory=dict)    # 폰트별로, 자형이 있어도 대체 글꼴로 그릴 글자들
     bold_stroke_ratio: float = 0.19     # 획 두께/글자 크기 가 이 값 이상이면 bold
     follow_angle: bool = True           # 원문이 기울어 있으면 번역문도 같은 각도로 돌려 그림
     draw_labels: bool = True            # 라벨(제목·이름표·간판·화면 글자)도 번역해 그림

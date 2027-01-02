@@ -52,6 +52,10 @@ def has_glyph(path: str, ch: str) -> bool:
 
 # 크기 보정(render.font_scale)을 받는 글꼴 → 배율. 대체 폰트로 그리는 글자는 이 배율만큼 되돌려 제 크기로 둔다
 FONT_SCALE: dict[str, float] = {}
+# 획을 굵혀 그리는 글꼴(render.font_bold) → 한쪽으로 불리는 폭/글자 크기
+FONT_BOLD: dict[str, float] = {}
+# 자형이 있어도 대체 글꼴로 그릴 글자(render.font_skip). 손글씨체의 하트는 꼬리가 꼬인 리본 모양이라 쓰지 않는다
+FONT_SKIP: dict[str, str] = {}
 
 
 def run_size(path: str, font_path: str, size: int) -> int:
@@ -65,7 +69,8 @@ def split_runs(text: str, font_path: str, fallback: str | None) -> list[tuple[st
         return [(text, font_path)]
     runs: list[tuple[str, str]] = []
     for ch in text:
-        p = font_path if has_glyph(font_path, ch) else fallback
+        skip = ch in FONT_SKIP.get(font_path, "") and has_glyph(fallback, ch)
+        p = font_path if not skip and has_glyph(font_path, ch) else fallback
         if runs and runs[-1][1] == p:
             runs[-1] = (runs[-1][0] + ch, p)
         else:

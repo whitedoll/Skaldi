@@ -258,6 +258,35 @@ class ShortTint(unittest.TestCase):
         self.assertNotEqual(self.color(img), [200, 30, 30])
 
 
+class HandFont(unittest.TestCase):
+    """손글씨 대사는 학교안심 민들레홀씨를 굵혀 그린다."""
+
+    def drawn(self, bold, text="용사님"):
+        from skaldi.config import load_config
+        from skaldi.render.pillow_renderer import PillowRenderer
+        cfg = load_config(None)
+        cfg.render.font_bold = {"hand": bold}
+        pr = PillowRenderer(cfg)
+        path, _ = pr.pick_font(Region(id=0, kind="bubble_text", box=[0, 0, 9, 9], handwritten=True))
+        edge, fill = Image.new("L", (400, 120)), Image.new("L", (400, 120))
+        end = pr._glyph_masks(edge, fill, 20, 20, text, path, 50, 4)
+        return path, np.asarray(edge).astype(int), np.asarray(fill).astype(int), end
+
+    def test_bolder_strokes_keep_outline_and_width(self):
+        path, edge0, fill0, end0 = self.drawn(0.0)
+        _, edge1, fill1, end1 = self.drawn(0.016)
+        self.assertIn("Mindeulleholssi", path)
+        self.assertGreater(fill1.sum(), 1.15 * fill0.sum())
+        self.assertGreater(edge1.sum(), edge0.sum())            # 흰 외곽선도 같이 밀려나 얇아지지 않는다
+        self.assertEqual(end0, end1)
+
+    def test_missing_syllables_use_fallback(self):
+        from skaldi.textfit import split_runs
+        path = self.drawn(0.016)[0]
+        runs = split_runs("가큥퓩♥", path, "fonts/NanumSquareRoundB.ttf")
+        self.assertEqual([t for t, p in runs if p == path], ["가"])      # 하트도 둥근 모양을 쓰려고 대체 글꼴로 보낸다
+
+
 class ReviewGuard(unittest.TestCase):
     JA = "昨日の夜は雨が降っていたので、みんなで家の中で本を読んで過ごしました。とても楽しかったです。"
 

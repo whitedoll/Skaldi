@@ -17,7 +17,7 @@ from ..normalize import normalize_ko
 from ..page import Page, Region
 from ..placement import LINE, _bare, _spoken, place, voices
 from ..rows import lay_out, widest
-from ..textfit import (FONT_SCALE, fit_parts, fit_polygon, fit_text, font,
+from ..textfit import (FONT_BOLD, FONT_SCALE, FONT_SKIP, fit_parts, fit_polygon, fit_text, font,
                        run_size, source_font_size, split_runs, split_variation, text_width, unsupported, wrap)
 
 # 세로쓰기에서 가로 모양 그대로 쓰면 어색한 문장부호: 세로 전용 자형(CJK 호환 형태)으로 바꾼다
@@ -84,6 +84,8 @@ class PillowRenderer:
         if not ap.exists():
             return self.font_path, float(scale)
         FONT_SCALE[full] = float(scale)
+        FONT_BOLD[full] = float(rc.font_bold.get(key, 0.0))
+        FONT_SKIP[full] = rc.font_skip.get(key, "")
         return full, float(scale)
 
     def colors(self, r: Region) -> tuple[tuple, tuple]:
@@ -426,9 +428,10 @@ class PillowRenderer:
         for chunk, path in split_runs(text, font_path, self.fallback_path):
             rs = run_size(path, font_path, size)
             f, cy = font(path, rs), y + (size - rs) / 2         # 작게 그리는 대체 글자는 줄 가운데에
+            bold = FONT_BOLD.get(path, 0.0) * rs                # 굵은 벌이 없는 손글씨체는 획을 불려 굵게 그린다
             if ds is not None and outline_w:
-                ds.text((x, cy), chunk, font=f, fill=255, stroke_width=outline_w, stroke_fill=255)
-            df.text((x, cy), chunk, font=f, fill=255)
+                ds.text((x, cy), chunk, font=f, fill=255, stroke_width=outline_w + bold, stroke_fill=255)
+            df.text((x, cy), chunk, font=f, fill=255, stroke_width=bold)
             x += df.textlength(chunk, font=f)
         return x
 
