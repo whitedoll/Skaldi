@@ -102,6 +102,9 @@ def main(argv: list[str] | None = None) -> int:
                     help="효과음·신음 손글씨 변환: 원본으로 남긴 효과음·신음을 번역해 붓펜 손글씨로 다시 그린다"
                          "(--no-sfx 면 대사·나레이션만). 검수를 꺼도 --letter-local 이면 로컬 모델이 그린다. "
                          "주지 않으면 설정 파일의 review.extras")
+    ap.add_argument("--keep-nonsense", action=argparse.BooleanOptionalAction, default=None,
+                    help="한국어로 옮길 말이 없는 소리는 원본을 둔다(--no-keep-nonsense 면 소리 나는 대로 적는다). "
+                         "주지 않으면 설정 파일의 translate.keep_nonsense")
     ap.add_argument("--letter-rounds", type=int, default=None,
                     help="손글씨 식자를 그린 뒤 보여 주고 고치게 하는 횟수(기본 1, 2 면 사용량 약 2배). 주지 않으면 review.letter_rounds")
     ap.add_argument("--letter-local", action=argparse.BooleanOptionalAction, default=None,
@@ -145,6 +148,8 @@ def main(argv: list[str] | None = None) -> int:
         cfg.cover.model = args.cover_model
     if args.sfx is not None:
         cfg.review.extras = args.sfx
+    if args.keep_nonsense is not None:
+        cfg.translate.keep_nonsense = args.keep_nonsense
     if args.letter_rounds is not None:
         cfg.review.letter_rounds = max(1, args.letter_rounds)
     if args.letter_local is not None:

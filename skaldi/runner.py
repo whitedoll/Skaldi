@@ -33,8 +33,8 @@ MAX_WAIT = 8 * 24 * 3600    # 이보다 오래 기다려야 하면(주간 한도
 SPEC_KEYS = ["paths_text", "out_root", "config_name", "renderer", "force", "rerender", "debug", "as_zip",
              "skip_front", "review", "review_model", "cover",
              "sfx", "letter_rounds", "claude_resume", "wait_limit", "skip_wordless",
-             "letter_local", "review_send", "polish_only", "translate_model"]
-# skip_wordless·letter_local 은 맨 뒤에 붙였다. 예전에 저장한 예약(값이 없음)은 기본값 True 로 돈다. review_send·polish_only·translate_model 은 없으면 설정 파일 값
+             "letter_local", "review_send", "polish_only", "translate_model", "keep_nonsense"]
+# skip_wordless·letter_local 은 맨 뒤에 붙였다. 예전에 저장한 예약(값이 없음)은 기본값 True 로 돈다. review_send·polish_only·translate_model·keep_nonsense 는 없으면 설정 파일 값
 
 
 def split_paths(text: str) -> list[str]:
@@ -82,6 +82,8 @@ def build_cmd(spec: dict[str, Any], targets: list[str], resume: bool = False) ->
         flags.append("--claude-resume")
     if spec.get("wait_limit"):
         flags.append("--claude-wait")
+    if spec.get("keep_nonsense") is not None:
+        flags.append("--keep-nonsense" if spec["keep_nonsense"] else "--no-keep-nonsense")
     if spec.get("polish_only") is not None:
         flags.append("--polish-only" if spec["polish_only"] else "--no-polish-only")
     if (review or spec.get("polish_only")) and spec.get("review_model"):

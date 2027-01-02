@@ -14,6 +14,7 @@ from .ocr import OCR_MISMATCH
 from .order import apply_kinds, filler_allowed, sfx_allowed_in_bubble, sibling_sfx
 from .page import Page, Region
 from .rows import keep_printed
+from .sounds import polish_sounds
 from .terms import Term, find_terms, fix_wrong, missing_terms
 
 _ITEM = {
@@ -422,4 +423,6 @@ def translate_page(cfg: Config, client, page: Page, glossary: dict, ask_kinds: b
         for t in missing_terms(terms, r.text_ja, r.text_ko) if r.render and r.text_ko else []:
             page.warnings.append(f"단어집 낱말이 번역에 없음 (id={r.id}): {t.ja[0]} → {t.ko}")
     sibling_sfx(page.regions)   # 번역 단계에서 효과음으로 확정된 것과 같은 말풍선의 짧은 조각도 묶는다
+    names = [str(n) for n in (*(glossary.get("names") or {}), *(memory.names if memory is not None else ()))]
+    polish_sounds(cfg, client, cfg.llm.text_model, page, names)
     page.models["translate"] = ",".join(used) if used else "-"

@@ -14,6 +14,7 @@ class PathsCfg(BaseModel):
     models_dir: Path = Path("models")
     font: Path = Path("fonts/NanumSquareRoundB.ttf")
     glossary: Path = Path("glossary.yaml")
+    sounds: Path = Path("sounds.yaml")     # 소리 사전(sounds.py)
     output: Path = Path("output")
     output_suffix: str = "_ko"      # 입력 이름 뒤에 붙여 출력 폴더·zip 이름을 만든다
 
@@ -82,6 +83,7 @@ class TranslateCfg(BaseModel):
     target_lang: str = "한국어"
     context_lines: int = 30     # 앞쪽 대사·번역을 이만큼까지 함께 보내 이름·말투를 잇는다 (0이면 쪽마다 따로)
     name_table: bool = True     # 새 인물 이름이 보이면 한국어 표기를 정해 작품 끝까지 같은 표기를 쓰게 한다
+    keep_nonsense: bool = True  # 한국어로 옮길 말이 없는 소리(んほぎ 따위)는 음역하지 않고 원본을 둔다(sounds.py)
 
 
 class EraseCfg(BaseModel):

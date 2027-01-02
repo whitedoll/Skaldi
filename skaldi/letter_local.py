@@ -425,10 +425,11 @@ def _drawable(page: Page) -> list[Region]:
     """원본으로 남긴 효과음·신음 가운데 번역문이 있어 손글씨로 그릴 수 있는 것.
     판독이나 뜻이 미심쩍은 것(needs_review), 기호뿐인 것, 번역문에 일본어가 남은 것, 사람이 정한 것은 뺀다."""
     from .normalize import leftover_cjk
+    from .sounds import KEPT_NOTE
 
     return [r for r in page.regions
             if r.category in ("sfx", "filler") and (not r.render or r.lettering) and not r.needs_review and not r.plate and not r.veil
-            and r.notes != "수동 지정" and re.search(r"\w", r.text_ja) and re.search(r"\w", r.text_ko)
+            and r.notes not in ("수동 지정", KEPT_NOTE) and re.search(r"\w", r.text_ja) and re.search(r"\w", r.text_ko)
             and not leftover_cjk(r.text_ko)]
 
 

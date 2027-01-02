@@ -56,6 +56,8 @@ translate:
   context_lines: 30             # 앞쪽 대사와 번역을 이만큼까지 함께 보내 이름·말투·상황을 잇는다 (0이면 쪽마다 따로 번역)
   name_table: true              # 새 인물 이름이 보이면 한국어 표기를 정해 끝까지 같은 표기를 쓴다(작업 폴더 auto_names.json).
                                 # 용어집 names 에 적은 이름은 용어집을 따른다
+  keep_nonsense: true           # 한국어로 옮길 말이 없는 소리는 가나를 한글로 적지 않고 원본을 둔다(GUI '말이 안 되는 소리는 원본 두기',
+                                # CLI --keep-nonsense). false 면 음역해 쓴다. 자주 나오는 소리의 번역은 sounds.yaml 에서 정한다
 
 layout:                         # 말풍선·글자·효과음 분할 모델(koharu). 장당 약 2.4초
   enabled: true

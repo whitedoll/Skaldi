@@ -353,15 +353,15 @@ SEND_CHOICES = [("글자만 (의심되는 곳만 글자 조각)", "text"), ("페
                 ("자동 (Claude 는 페이지 그림, 다른 CLI 는 글자만)", "auto")]
 
 
-def config_toggles(config_name: str) -> tuple[bool, str, bool, bool, int, bool, str, bool, str]:
-    """설정 파일의 (AI 대사검수, 검수 모델, 표지 다시 그리기, 효과음·신음 번역, 식자 횟수, 손글씨 로컬, 검수에 보내는 것, 한 권 대사 다듬기만, 번역 모델). 체크박스 처음 값으로 쓴다."""
+def config_toggles(config_name: str) -> tuple[bool, str, bool, bool, int, bool, str, bool, str, bool]:
+    """설정 파일의 (AI 대사검수, 검수 모델, 표지 다시 그리기, 효과음·신음 번역, 식자 횟수, 손글씨 로컬, 검수에 보내는 것, 한 권 대사 다듬기만, 번역 모델, 말이 안 되는 소리 원본 두기). 체크박스 처음 값으로 쓴다."""
     try:
         c = load_config(ROOT / (config_name or "config.yaml"))
     except Exception:  # noqa: BLE001  (깨진 설정 파일이라도 화면은 뜨게)
-        return False, "sonnet", False, False, 1, True, "text", False, "local"
+        return False, "sonnet", False, False, 1, True, "text", False, "local", True
     return (c.review.enabled, c.review.model or "sonnet", c.cover.enabled, c.review.extras,
             max(1, c.review.letter_rounds), c.review.letter_backend == "local", c.review.send, c.review.polish_only,
-            c.llm.external_model or "local")
+            c.llm.external_model or "local", c.translate.keep_nonsense)
 
 
 def local_choice() -> tuple[str, str]:
@@ -728,7 +728,7 @@ def build() -> gr.Blocks:
                 wordless_cb = gr.Checkbox(label="대사 없는 뒷장 건너뛰기", value=True,
                                           info="책 절반 이후(wordless.after)에서 그림만·효과음만 있는 장은 "
                                                "번역·AI 대사검수 없이 원본을 둔다. 끄면 그런 장도 평소처럼 처리한다")
-            _rv, _rm, _cv, _sx, _lr, _ll, _sd, _po, _tm = config_toggles("config.yaml")
+            _rv, _rm, _cv, _sx, _lr, _ll, _sd, _po, _tm, _kn = config_toggles("config.yaml")
             translate_dd = gr.Dropdown([local_choice()] + ([] if _tm == "local" else [_tm]), value=_tm,
                                        label="번역 모델 (내 PC · Claude · Codex · Antigravity)", allow_custom_value=True,
                                        info="이 PC 에 깔린 CLI 를 찾아 약 5초 뒤 목록에 넣는다(로그인 필요). 외부 모델을 고르면 Ollama 와 gemma4 가 "
@@ -756,6 +756,9 @@ def build() -> gr.Blocks:
                                           "'손글씨를 로컬 모델로'를 켜야 한다(Claude 사용량 없음. 신음·외침만 그리고 もにゅ 같은 동작 소리는 "
                                           "원본을 둔다). 페이지 그림을 보내는 검수를 켜면 검수가 "
                                           "그릴 글자를 고르고 놓친 글자도 찾는다(그런 장은 약 $0.15 더 든다)")
+                nonsense_cb = gr.Checkbox(label="말이 안 되는 소리는 원본 두기", value=_kn,
+                                          info="한국어에 맞는 말이 없는 소리는 '응고갸' 처럼 적지 않고 원본 글자를 둔다. 끄면 소리 나는 대로 적는다. "
+                                               "낼름·질퍽처럼 바꿀 말이 있는 소리는 이 값과 상관없이 바꾼다(sounds.yaml)")
                 letter_dd = gr.Dropdown([1, 2, 3], value=_lr, label="손글씨 식자 횟수",
                                         info="그린 뒤 보여 주고 고치는 횟수. 1 이 기본, 2 부터 장마다 사용량이 약 2배")
                 letter_local_cb = gr.Checkbox(label="손글씨를 로컬 모델로", value=_ll,
@@ -801,10 +804,10 @@ def build() -> gr.Blocks:
             up.upload(accept_upload, [up, path], path)
             out_btn.click(lambda cur: pick_out(cur), out_box, out_box, queue=False)
             toggles = [review_cb, review_dd, cover_cb, sfx_cb, letter_dd,
-                       letter_local_cb, send_dd, polish_cb, translate_dd]          # config_toggles 와 같은 순서
+                       letter_local_cb, send_dd, polish_cb, translate_dd, nonsense_cb]          # config_toggles 와 같은 순서
             spec_inputs = [path, out_box, cfg_name, renderer, force, rerender, debug_cb, zip_cb, front_cb,
                            review_cb, review_dd, cover_cb, sfx_cb, letter_dd, resume_cb,
-                           wait_cb, wordless_cb, letter_local_cb, send_dd, polish_cb, translate_dd]        # 순서는 runner.SPEC_KEYS 와 같다
+                           wait_cb, wordless_cb, letter_local_cb, send_dd, polish_cb, translate_dd, nonsense_cb]        # 순서는 runner.SPEC_KEYS 와 같다
             run_btn.click(run_pipeline, spec_inputs, [prog, log])
             est_btn.click(estimate_text, spec_inputs, est_box, queue=False)
             sched_btn.click(add_schedule, [when_box, until_box, *spec_inputs], [sched_msg, sched_tbl], queue=False)
