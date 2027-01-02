@@ -1277,6 +1277,9 @@ class Eraser:
         if letters is None:
             return
         boxes: list[list[int]] = []
+        tints = [(np.array(r.text_rgb), r.box) for r in page.regions
+                 if r.render and r.erase == "lama" and r.text_rgb and max(r.text_rgb) - min(r.text_rgb) > 40
+                 and max(r.text_rgb) <= 120]
         clear = [_clip(r.bubble_box, w, h, 0) for r in page.regions
                  if r.render and r.kind == "bubble_text" and r.erase == "lama" and r.bubble_box and not r.lettering]
         for x1, y1, x2, y2 in clear:
@@ -1303,6 +1306,11 @@ class Eraser:
             crop, erased = before[y1:y2, x1:x2], mask[y1:y2, x1:x2] > 0
             low = crop.min(2)
             ink = crop.max(2) <= 90                 # 검은 테두리 선만. 덜 지워진 색 글자는 선으로 이어 그리지 않게 뺀다
+            # 진한 초록 (20,90,33) 글자는 이 밝기에 걸쳐, 지운 획이 점으로 되살아났다. 이 자리 글의 색을 띤 픽셀은 뺀다
+            tinted = crop.max(2).astype(int) - crop.min(2) > 40
+            for color, box in tints:
+                if _touch(list(box), list(b)):
+                    ink &= ~(tinted & (np.abs(crop.astype(int) - color).max(2) <= 30))
             clear_of = cv2.dilate(letters[y1:y2, x1:x2], np.ones((9, 9), np.uint8)) == 0
             # 외곽선 가장자리의 섞인 색까지 살리면 글자 모양 얼룩이 비친다
             off_halo = cv2.dilate((low >= 246).astype(np.uint8), np.ones((11, 11), np.uint8)) == 0

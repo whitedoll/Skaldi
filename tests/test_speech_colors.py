@@ -250,6 +250,29 @@ class ManyColumns(unittest.TestCase):
         self.assertFalse(columns_rescue((good, good[::-1]), 0.09))
 
 
+class Relight(unittest.TestCase):
+    """비치는 말풍선을 밝게 고칠 때 진한 초록 글자를 테두리 선으로 보고 되살리던 것."""
+
+    def test_green_strokes_do_not_come_back(self):
+        pale, green = (205, 190, 200), (19, 88, 33)
+        before = np.full((200, 200, 3), pale, np.uint8)
+        before[90:110, 90:110] = green
+        before[20:180, 20:24] = 0                   # 테두리 선은 되살려야 한다
+        mask = np.zeros((200, 200), np.uint8)
+        mask[15:185, 15:150] = 255
+        after = before.copy()
+        after[mask > 0] = (60, 60, 60)              # 메운 자리가 검게 변했다
+        r = Region(id=0, kind="bubble_text", box=[30, 30, 170, 170], bubble_box=[10, 10, 190, 190],
+                   render=True, erase="lama", text_rgb=[20, 90, 33])
+        page = Page(source="", width=200, height=200, regions=[r])
+        fill = lambda img, m: np.where(m[..., None] > 0, np.array(pale, np.uint8), img).astype(np.uint8)  # noqa: E731
+        with mock.patch("skaldi.erase.text_mask", return_value=np.zeros((200, 200), np.uint8)), \
+                mock.patch.object(Eraser, "_lama_run", side_effect=fill):
+            Eraser(load_config(None))._relight(before, after, mask, page)
+        self.assertLess(np.abs(after[100, 100].astype(int) - pale).max(), 20)
+        self.assertLess(after[100, 22].max(), 30)
+
+
 class ShortTint(unittest.TestCase):
     """서너 글자짜리 보라·파랑 글씨가 검정으로 그려지던 것."""
 
