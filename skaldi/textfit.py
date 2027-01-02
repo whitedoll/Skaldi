@@ -286,6 +286,43 @@ def fit_text(text: str, font_path: str, box_w: int, box_h: int, base: int, minim
         size -= 1
 
 
+def fit_parts(parts: list[str], font_path: str, box_w: int, box_h: int, base: int, minimum: int,
+              spacing: float, fallback: str | None = None,
+              word_minimum: int | None = None) -> tuple[int, list[tuple[int, str]], bool]:
+    """여러 말을 말마다 새 줄에서 시작해 한 상자에 쌓는다. (크기, [(말 번호, 줄)], overflow). 크기를 고르는 법은 fit_text 와 같다."""
+    minimum = min(minimum, base)
+
+    def attempt(size: int) -> list[list[str]] | None:
+        out = [wrap(t, font_path, size, box_w, allow_char_break=False, fallback=fallback) for t in parts]
+        if any(ls is None for ls in out) or int(size * spacing) * sum(map(len, out)) > box_h:
+            return None
+        return out
+
+    lo = next((s for s in (minimum, word_minimum) if s is not None and attempt(s) is not None), None)
+    if lo is not None:
+        hi = base if lo == minimum else minimum
+        if attempt(hi) is not None:
+            lo = hi
+        while hi - lo > 1:                              # lo 는 들어가고 hi 는 안 들어간다
+            mid = (lo + hi) // 2
+            if attempt(mid) is not None:
+                lo = mid
+            else:
+                hi = mid
+        lines = [(k, t) for k, ls in enumerate(attempt(lo) or [])
+                 for t in balance_lines(parts[k], ls, font_path, lo, box_w, fallback)]
+        return lo, lines, False
+    size, floor = minimum, max(8, minimum // 2)
+    while True:
+        lines = [(k, t) for k, p in enumerate(parts)
+                 for t in wrap(p, font_path, size, box_w, allow_char_break=True, fallback=fallback) or [p]]
+        if _fits([t for _, t in lines], font_path, size, box_w, box_h, spacing, fallback):
+            return size, lines, False
+        if size <= floor:
+            return size, lines, True
+        size -= 1
+
+
 def balance_lines(text: str, lines: list[str], font_path: str, size: int, box_w: int,
                   fallback: str | None = None) -> list[str]:
     """줄 수는 그대로 두고 줄 길이를 고르게 다시 나눈다.

@@ -15,7 +15,7 @@ import cv2
 import numpy as np
 from PIL import Image
 
-from .columns import dominant_colors, find_columns, glyph_size, ink_glyph_mask, is_vertical_block
+from .columns import dominant_colors, find_columns, glyph_size, ink_glyph_mask, is_vertical_block, light_rows_on_dark
 from .config import Config
 from .handwriting import is_handwritten
 from .inkplate import blot, inner_box, wipe
@@ -147,6 +147,11 @@ def _free_columns(img: np.ndarray, r: Region, cfg: Config) -> tuple[str, int | N
     if max(c.y2 - c.y1 for c in cols) / size < cfg.render.free_vertical_min_len:
         return "auto", None, None
     return "hcols", size, (*dominant_colors(cols), len(cols))
+
+
+def _tinted(fill, halo) -> bool:
+    """흰 외곽선을 두른 유채색 글자인가. 획 측정은 외곽선을 글자로 봐 이런 글을 흰색으로 잰다(Takeda SS 2편 024·025쪽)."""
+    return bool(halo) and min(halo) > 200 and max(fill) - min(fill) > 60
 
 
 def _is_white(c) -> bool:
@@ -955,11 +960,11 @@ class Eraser:
             r.writing, r.glyph_px, colors = _free_columns(img, r, self.cfg)
             if colors:
                 col_colors[id(r)] = colors
-            if r.render and r.kind == "bubble_text" and r.erase == "lama":
+            if r.render and r.kind == "bubble_text" and r.erase in ("lama", "white"):
                 # 비치는 말풍선: 획 측정은 흰 외곽선을 글자로 보므로 열로 잰 색을 쓴다
                 x1, y1, x2, y2 = _clip(r.box, w, h, 0)
                 cols, _ = find_columns(img[y1:y2, x1:x2])
-                if cols:
+                if cols and (r.erase == "lama" or _tinted(*dominant_colors(cols))):
                     see_through[id(r)] = dominant_colors(cols)
             if r.writing == "hcols":
                 continue                            # 똑바로 쓴다 (세로 열은 기울기를 재지 않는다)
@@ -1108,6 +1113,14 @@ class Eraser:
         for r in page.regions:
             if r.render and r.kind == "bubble_text" and r.erase == "lama" and not r.lettering and id(r) not in plates:
                 r.body_box = list(r.box)            # 비치는 말풍선은 안쪽을 잴 수 없다. 원문 글자가 차지한 자리는 테두리에 닿지 않는다
+        # 어두운 판에 가로로 쓴 흰 글은 원문 상자에 그대로 쓴다. 제목과 본문이 한 말풍선 상자에 들면 둘 다 그 가운데로
+        # 몰려 겹쳤다(Takeda SS 2편 009쪽: 제목이 356px 아래로)
+        for r in page.regions:
+            if r.render and r.erase != "none" and not r.lettering and id(r) not in plates:
+                x1, y1, x2, y2 = _clip(r.box, w, h, 0)
+                if light_rows_on_dark(src[y1:y2, x1:x2]):
+                    r.target_box, r.body_box, r.text_color = [x1, y1, x2, y2], None, "white"
+                    r.text_rgb, r.outline_rgb = [255, 255, 255], None
         assign_target_boxes(page, self.cfg)
         try:
             assign_polygons(page, self.cfg, gray)

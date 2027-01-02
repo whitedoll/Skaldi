@@ -25,6 +25,7 @@ import shutil
 import subprocess
 import time
 from dataclasses import dataclass, field
+from difflib import SequenceMatcher
 from pathlib import Path
 from typing import Any
 
@@ -33,7 +34,7 @@ from PIL import Image
 from .config import Config
 from .llm import TOKENS, extract_json
 from .normalize import normalize_ko
-from .page import Page
+from .page import Page, Region
 from .terms import Term, breaks_terms, find_terms, fix_wrong, terms_prompt
 from .providers import NAMES, call_cli, command, provider, sends_page, split_model
 
@@ -667,6 +668,16 @@ def review_page(cfg: Config, page: Page, original: Path, rendered: Path, terms: 
                         missed=[m for m in data.get("missed") or [] if isinstance(m, dict)], usage=usage)
 
 
+def misread(ja: str, r: Region) -> bool:
+    """검수가 조각 그림에서 다시 읽은 원문이 엉뚱한 글인가.
+
+    긴 글을 줄여 보낸 조각은 글자가 뭉개져 모델이 없는 글을 지어냈다(Takeda SS 2편 008·012쪽: 판독과 일치도 0.05,
+    250자가 121자로). 서로 다른 두 판독기가 비슷하게 읽은 긴 글은 둘 다 틀렸을 리 없으므로 그쪽을 믿는다."""
+    if len(r.text_ja) < 30 or r.ocr_conf is None or r.ocr_conf < 0.7:
+        return False
+    return all(SequenceMatcher(None, ja, t, autojunk=False).ratio() < 0.3 for t in (r.text_ja, r.ocr_alt) if t)
+
+
 def apply_review(cfg: Config, page: Page, res: ReviewResult, original: Path | None = None,
                  terms: list[Term] | None = None) -> int:
     """검수 결과를 page 에 반영한다. 고친 영역 수를 돌려준다.
@@ -686,6 +697,9 @@ def apply_review(cfg: Config, page: Page, res: ReviewResult, original: Path | No
             continue
         rec = {"id": r.id, "before": r.text_ko, "after": new, "why": str(f.get("why") or "")}
         ja = str(f.get("ja") or "").strip()           # 글자 조각을 보고 다시 읽은 원문(review_text.py)
+        if ja and misread(ja, r):
+            page.warnings.append(f"다시 읽은 원문이 두 판독과 전혀 달라 고침을 버림 (id={r.id})")
+            continue
         if ja and ja != r.text_ja:
             rec.update(ja_before=r.text_ja, ja=ja)
         if cfg.review.apply_fixes:

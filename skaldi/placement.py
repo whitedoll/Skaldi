@@ -21,9 +21,10 @@ import numpy as np
 from PIL import Image
 
 from .handwriting import unlike_print
-from .columns import Column, dominant_colors, find_columns, glyph_size
+from .columns import Column, dominant_colors, find_columns, glyph_size, light_rows_on_dark, short_edges
 from .layout import BUBBLE_NOTE, bubble_for, bubble_masks, rasterize
 from .page import Page, Region
+from .rows import same_voice
 from .textfit import balance_lines, text_width, wrap
 
 LINE = 1.2              # 줄 간격(글자 크기 배)
@@ -64,6 +65,8 @@ def free_false_bubbles(page: Page, img: np.ndarray) -> int:
             continue                                # 다른 탐지 모델(moji)이 말풍선으로 본 글이다
         x1, y1, x2, y2 = r.box
         crop = img[max(0, y1):y2, max(0, x1):x2]
+        if light_rows_on_dark(crop):
+            continue
         cols, g = find_columns(crop)
         if not cols or sum(c.n for c in cols) < 4:
             continue
@@ -183,12 +186,23 @@ class Piece:
     at: tuple[int, int, int, int] | None = None     # 놓은 자리
     cost: float = 0.0                       # 그 자리의 벌점(다른 글과의 관계는 빼고)
     shapes: list[tuple] = field(default_factory=list, repr=False)
+    cols: list[Column] = field(default_factory=list, repr=False)     # 이 말의 원문 열(오른쪽부터)
+
+
+def _sure(fill, halo) -> bool:
+    """믿을 만한 글자 색인가. 흰 외곽선 글씨에서 잰 짙은 색만 믿는다."""
+    return halo is not None and _lum(halo) > 200 and _lum(fill) < 170
 
 
 def _sources(r: Region, img: np.ndarray) -> list[Piece] | None:
     """영역을 말 조각들로. 세로쓰기 원문이 아니거나 열을 못 재면 None(예전 방식으로 그린다)."""
     x0, y0 = max(0, r.box[0]), max(0, r.box[1])
+    if light_rows_on_dark(img[y0:r.box[3], x0:r.box[2]]):
+        return None
     cols, g = find_columns(img[y0:r.box[3], x0:r.box[2]])
+    # 양 끝의 짧은 열은 판독이 글로 읽은 것만 센다
+    cols += [c for c in short_edges(img[y0:r.box[3], x0:r.box[2]], cols, g)
+             if any(b[0] <= x0 + c.peak <= b[2] for b in r.cols or [])]
     cols = sorted((c for c in cols if c.n >= 2), key=lambda c: -c.peak)
     if r.dashed and cols:
         cols = [max(cols, key=lambda c: c.n)]       # 한 줄짜리 제목이다
@@ -209,11 +223,10 @@ def _sources(r: Region, img: np.ndarray) -> list[Piece] | None:
 
     def piece(text: str, cs: list[Column]) -> Piece:
         fill, halo = dominant_colors(cs)
-        # 흰 외곽선 글씨에서 잰 색만 믿는다. 아니면 지우기 단계가 잰 값(r)으로 그린다
-        ok = halo is not None and _lum(halo) > 200 and _lum(fill) < 170
+        ok = _sure(fill, halo)                      # 아니면 지우기 단계가 잰 값(r)으로 그린다
         return Piece(r, _bare(text), [x0 + min(c.x1 for c in cs), y0 + min(c.y1 for c in cs),
                                       x0 + max(c.x2 for c in cs), y0 + max(c.y2 for c in cs)],
-                     size, list(fill) if ok else None)
+                     size, list(fill) if ok else None, cols=cs)
 
     if r.dashed:
         return [piece(f"― {_bare(r.text_ko)} ―", cols)]
@@ -230,6 +243,10 @@ def _sources(r: Region, img: np.ndarray) -> list[Piece] | None:
     # 색이 바뀌는 곳마다 가장 가까운 경계 하나만 옮긴다. 경계마다 고르게 하면 같은 색인 두 말 사이가 옆 말의 색 경계를
     # 먼저 차지해, 뒷말이 다음 사람의 색이 된다(Takeda SS 117쪽: 검은 독백이 파랗게 나왔다)
     snap: dict[int, int] = {}
+    # 색이 바뀌는 곳과 말의 경계가 수까지 같으면 차례대로 짝이다. 하나씩 고르면 한 열짜리 짧은 말의 두 경계가 같은 자리를
+    # 다투다 옆 사람 색이 됐다(Takeda SS 2편 003쪽)
+    if len(change) == len(raw) and all(abs(a - b) <= 2 for a, b in zip(raw, change)):
+        snap, change = dict(enumerate(change)), []
     for x in change:
         k = min(range(len(raw)), key=lambda k: abs(raw[k] - x))
         if abs(raw[k] - x) <= 2 and (k not in snap or abs(raw[k] - x) < abs(raw[k] - snap[k])):
@@ -239,6 +256,48 @@ def _sources(r: Region, img: np.ndarray) -> list[Piece] | None:
         cuts.append(int(np.clip(snap.get(k, c), cuts[-1] + 1, len(cols) - (len(parts) - 1 - k))))
     cuts.append(len(cols))
     return [piece(t, cols[a:b]) for t, a, b in zip(parts, cuts, cuts[1:])]
+
+
+VOICE = 60              # 글자 색이 이보다(RGB 거리) 다르면 다른 사람의 말이다
+
+
+def _far(a, b) -> bool:
+    """다른 사람의 글자 색인가. 한 외침 안에서 짙기만 달라지는 보라·분홍은 같은 사람이다."""
+    return float(np.linalg.norm(np.subtract(a, b))) > VOICE and not same_voice(list(a), list(b))
+
+
+def _split_near(text: str, share: float) -> tuple[str, str] | None:
+    """번역문을 앞에서 share 만큼 되는 곳 가까이의 문장 끝에서 둘로 나눈다. 가까운 문장 끝이 없으면 None."""
+    ends = [m.end() for m in re.finditer(r"[.!?~♥♡♪)\"](?=\s+\S)", text)]
+    at = min(ends, key=lambda e: abs(e / len(text) - share), default=None)
+    if at is None or abs(at / len(text) - share) > 0.15:
+        return None
+    return text[:at].strip(), text[at:].strip()
+
+
+def voices(r: Region, img: np.ndarray) -> list[tuple[str, list[int]]] | None:
+    """한 상자에 여러 사람의 말이 색을 달리해 들었으면 [(번역, 원문 글자 색)] 읽는 순서로, 아니면 None.
+
+    바탕이 비치는 큰 말풍선 하나에 여러 사람의 대사를 색만 바꿔 죽 적는 작품이 있다(Takeda SS 2편: 27곳). 말풍선 글이라
+    place() 로 옮기지 않으므로 한 색으로 그려졌다. 따옴표를 잘못 읽어 두 사람의 말이 한 조각이 됐으면 열의 색이
+    바뀌는 곳에 가까운 문장 끝에서 한 번 더 나눈다."""
+    ps = _sources(r, img)
+    if not ps or any(p.rgb is None for p in ps):
+        return None
+    out: list[tuple[str, list[int]]] = []
+    for p in ps:
+        # 획이 가는 열은 외곽선이 섞여 옅은 회색으로 재진다. 딴 사람 색으로 보면 짧은 외침이 둘로 갈렸다(Takeda SS 106쪽)
+        cols = [c for c in p.cols if c.n >= 3 and _sure(c.rgb, c.halo)]
+        turns = [i for i in range(1, len(cols)) if _far(cols[i].rgb, cols[i - 1].rgb)]
+        if len(turns) == 1:
+            i, run = turns[0], [c.y2 - c.y1 for c in cols]
+            two = _split_near(p.text, sum(run[:i]) / sum(run))
+            if two:
+                out += [(t, dominant_colors(cs)[0]) for t, cs in zip(two, (cols[:i], cols[i:]))]
+                continue
+        out.append((p.text, p.rgb))
+    out = [(t, c) for t, c in out if t]
+    return out if any(_far(a[1], b[1]) for a, b in zip(out, out[1:])) else None
 
 
 _CRY = re.compile(r"^(\S{3,}?)((\w)\3+[^\w\s]*)$")       # 끝소리를 길게 끈 한 단어
@@ -399,6 +458,11 @@ def _order_bad(X, Y, w: float, h: float, other: tuple, after: bool, how: str = "
         return np.maximum(1.0 * ((higher & ~left) | (rows & right)), (COLUMN if how == "column" else 0.0) * (left & (ny1 < py1 - 0.1 * (py2 - py1))))
     bad = (higher & ~left) | (left & (ny1 < py1 - 0.1 * (py2 - py1))) | (rows & right)
     return bad | rows if how == "stack" else bad
+
+
+def _above(later, earlier) -> bool:
+    """뒷말이 앞말 바로 위쪽에 통째로 올라가 있는가."""
+    return bool(later and earlier and later[3] <= earlier[1] and min(later[2], earlier[2]) > max(later[0], earlier[0]))
 
 
 def _reading_order(regions: list[Region]) -> list[Region]:
@@ -605,5 +669,11 @@ def place(clean: Image.Image, original: Image.Image, page: Page, regions: list[R
             limit[k] = kept
     for p, d in zip(pieces, done[1]):
         p.size, p.lines, p.at, p.cost = d
+    # 말이 많아 자리가 모자라면 뒷말이 앞말 위로 올라가 거꾸로 읽힌다(Takeda SS 2편 010쪽: 일곱 말 중 셋째가 맨 위로).
+    # 그런 상자는 옮기지 않고 원문 상자 안에 차례대로 쌓게 두고(pillow_renderer), 나머지만 그 자리를 비켜 다시 놓는다
+    upside = {id(pieces[a].region) for ks in groups for n, a in enumerate(ks) for b in ks[n + 1:] if _above(pieces[b].at, pieces[a].at)}
+    if upside:
+        rest = [r for r in regions if id(r) not in upside]
+        return place(clean, original, page, rest, font, fallback, grow, faces) if rest else []
     lost = {id(p.region) for p in pieces if not p.at}
     return [p for p in pieces if id(p.region) not in lost]

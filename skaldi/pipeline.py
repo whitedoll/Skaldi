@@ -13,7 +13,7 @@ from rich.console import Console
 from rich.markup import escape
 
 from .config import Config
-from .columns import clip_to_panel, column_boxes, dash_ends, dedupe_overlap, is_vertical_block, merge_free_columns, merge_unquoted, split_by_color
+from .columns import clip_to_panel, column_boxes, dash_ends, dedupe_overlap, drop_ghosts, short_edges, is_vertical_block, merge_free_columns, merge_unquoted, split_by_color
 from .columns import measure as measure_columns
 from .debug import debug_image
 from .detect import Detector, attach_bubbles
@@ -109,6 +109,9 @@ class TranslatorError(ClaudeBudgetError):
     """외부 번역 모델을 부를 수 없다(CLI 없음, 로그인 안 됨, 사용 한도)."""
 
 
+EDGE_AGREE = 0.8        # 양 끝의 짧은 열은 두 판독기가 이만큼 같은 글로 읽어야 보탠다
+
+
 class Pipeline:
     """무거운 모델은 처음 필요할 때 한 번만 로드한다."""
 
@@ -140,10 +143,10 @@ class Pipeline:
         self._letters: list[tuple[Path, Page]] = []   # 책 끝에서 손글씨를 그릴 장(대사 다듬기 뒤에 한꺼번에)
         self._book: dict[Path, Page] = {}     # 이번에 검수한 장(대사 다듬기에 쓴다)
         self._memory: StoryMemory | None = None   # 번역에 이어 줄 앞쪽 대사와 이름표(run 마다 새로)
+        self._glossary: dict = {}             # 합친 용어집. 표지를 다시 그릴 때 준다
         self._terms: list = []                # 단어집(terms.py). run 마다 새로 읽는다
         self._wordless: dict[Path, str] = {}  # 대사 없는 뒷장 {장: 이유}. 원본을 두고 번역·검수를 건너뛴다
 
-        self._glossary: dict = {}             # 합친 용어집. 표지를 다시 그릴 때 준다
     # ---- lazy loaders -------------------------------------------------
     @property
     def detector(self) -> Detector:
@@ -352,6 +355,45 @@ class Pipeline:
         cols, g = measure_columns(image, r.box)
         if len(cols) < 2:
             return None
+        got = self._read_these(image, r, cols, g, ocr)
+        real = drop_ghosts(cols, g)
+        if len(real) < len(cols):
+            # 바짝 붙은 진짜 열을 가짜로 볼 때도 있다. 둘 다 읽어 두 판독기가 더 잘 맞는 쪽을 쓴다
+            boxes, again = r.cols, self._read_these(image, r, real, g, ocr)
+            if ocr_agreement(*again) >= ocr_agreement(*got):
+                cols, got = real, again
+            else:
+                r.cols = boxes
+        return self._read_edges(image, r, cols, g, got, ocr)
+
+    def _read_edges(self, image: Image.Image, r: Region, cols: list, g: float, got: tuple[str, str], ocr) -> tuple[str, str]:
+        """양 끝의 짧은 열을 읽어 판독에 보탠다. 두 판독기가 같은 글로 읽을 때만 글로 본다(그림 조각은 서로 다르게 읽힌다)."""
+        x1, y1, x2, y2 = r.box
+        for c in short_edges(np.asarray(image.convert("RGB").crop((x1, y1, x2, y2))), cols, g):
+            box = column_boxes(r.box, [*cols, c], g, image.width, image.height)[-1 if c.peak < cols[0].peak else 0]
+            pair = ocr.read_pair(image.crop(tuple(box)))
+            # 작은 점은 열로 재지 않아 끝의 말줄임표가 잘린다(ら……). 늘려 읽어 점만 늘면 그쪽을 쓴다
+            longer = [box[0], box[1], box[2], min(y2, int(box[3] + 2.5 * g))]
+            if longer[3] > box[3]:
+                more = ocr.read_pair(image.crop(tuple(longer)))
+                if only_dots_added(pair[0], more[0]):
+                    box, pair = longer, more
+            last = c.peak < min(k.peak for k in cols)
+            letters = [sum(ch.isalnum() for ch in t) for t in pair]
+            # 한 글자는 잡티도 글자로 읽히므로, 말이 끝나는 열(か!!」)이나 따옴표로 여는 말(「ん?」)에서
+            # 둘 다 문장부호까지 읽었을 때만 받는다
+            one = letters == [1, 1] and all(len(t.strip()) > 1 and (last or t.strip()[0] in "「『") for t in pair)
+            if (letters[0] < 2 and not one) or ocr_agreement(*pair) < EDGE_AGREE:
+                continue
+            pair = (drop_added_close(*pair), pair[1])
+            if last:
+                r.cols, got = [*r.cols, box], (got[0] + pair[0], got[1] + pair[1])
+            else:
+                r.cols, got = [box, *r.cols], (pair[0] + got[0], pair[1] + got[1])
+        return got
+
+    def _read_these(self, image: Image.Image, r: Region, cols: list, g: float, ocr) -> tuple[str, str]:
+        """정해 준 열들을 하나씩 읽어 이어 붙인다. 읽은 상자는 r.cols 에 남긴다."""
         r.cols = column_boxes(r.box, cols, g, image.width, image.height)
         # 열 상자는 큰 글자로만 재므로 앞뒤의 말줄임표가 잘린다. 짧은 열은 이웃 열 높이까지 늘려 한 번 더 읽는다.
         # 독백 끝의 말줄임표가 없으면 바로 뒤의 따옴표 대사에 붙어 번역에서 빠졌다(下の名前で……「んっ♡)
@@ -836,6 +878,7 @@ class Pipeline:
         self._wordless = {}
         self._letters, self._book, self._text_pages = [], {}, 0
         self._memory = StoryMemory(self.cfg, glossary, self.out / "auto_names.json", fresh=force)
+        self._glossary = glossary
         self._terms = glossary["terms"]                      # 검수가 고친 글에도 단어집을 지킨다
         self._glossary_text = glossary_prompt(glossary)      # 글자만 보내는 검수에 함께 준다
         book = list(images)
@@ -878,7 +921,6 @@ class Pipeline:
             console.print(f"  앞장 {len(front)}장은 번역하지 않고 원본을 둡니다", style="dim")
             for p, why in front.items():
                 console.print(f"    {p.name}: {why}", style="dim", markup=False)
-        self._glossary = glossary
         console.print(f"[bold]{len(images)}장 처리, 렌더러: {', '.join(renderers)}[/bold]")
         cover_todo = (self.cfg.cover.enabled and first is not None and first in images and first in front)
         if self.cfg.cover.enabled and first is not None and first in images and first not in front:

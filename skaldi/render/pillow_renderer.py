@@ -9,15 +9,15 @@ import cv2
 import numpy as np
 from PIL import Image, ImageDraw
 
-from ..columns import glyph_size, is_vertical_block, measure
+from ..columns import glyph_size, is_vertical_block, light_rows_on_dark, measure
 from ..config import Config
 from ..erase import poly_mask, region_target_box
 from ..faces import FaceFinder, face_model_path
 from ..normalize import normalize_ko
 from ..page import Page, Region
-from ..placement import LINE, _bare, _spoken, place
+from ..placement import LINE, _bare, _spoken, place, voices
 from ..rows import lay_out, widest
-from ..textfit import (FONT_SCALE, fit_polygon, fit_text, font,
+from ..textfit import (FONT_SCALE, fit_parts, fit_polygon, fit_text, font,
                        run_size, source_font_size, split_runs, split_variation, text_width, unsupported, wrap)
 
 # 세로쓰기에서 가로 모양 그대로 쓰면 어색한 문장부호: 세로 전용 자형(CJK 호환 형태)으로 바꾼다
@@ -62,6 +62,7 @@ class PillowRenderer:
     def __init__(self, cfg: Config):
         self.cfg = cfg
         self.face_finder: FaceFinder | bool | None = None      # 처음 쓸 때 연다. 못 열면 False
+        self.voices: dict[int, list[tuple[str, list[int]]]] = {}   # id(r) → 상자 안에서 말마다 색을 달리할 글(render 마다 새로)
         self.font_path = str(cfg.abs(cfg.paths.font))
         # 손글씨 폰트에 없는 기호(♥ 〜 …)를 대신 그릴 폰트
         fb = cfg.render.fonts.get("fallback") or str(cfg.paths.font)
@@ -128,11 +129,17 @@ class PillowRenderer:
                 r.text_ko = re.sub(r"\s{2,}", " ", cleaned).strip() or r.text_ko
         for r in todo:
             r.placed = None
+        self.voices = {}
         for r in (r for r in todo if r.plate):          # 검은 얼룩을 깐 글은 얼룩을 채우는 크기로 그 안에 쓴다
             self._draw_region(img, r, page, base, minimum)
-        todo = [r for r in todo if not r.plate and not self._draw_rows(img, page, r)]
+        todo = [r for r in todo if not r.plate and not self._draw_rows(img, page, r, original)]
         if rc.free_place:
             todo = self._draw_free(img, clean, original, page, todo)
+        if rc.match_color:                              # 옮기지 않고 상자 안에 쓸 글. 여러 사람의 말이면 말마다 원문 색으로
+            arr = np.asarray(original.convert("RGB"))
+            for r in todo:
+                if not (r.color_fix or r.says or (r.angle and r.rot_box) or dots_only(r.text_ko)) and (said := voices(r, arr)):
+                    self.voices[id(r)] = said
         self._measure_source(todo, base, original)
         caps = self._group_caps(page, base, minimum)
         free = self._free_caps(page, todo, base, minimum)
@@ -159,9 +166,11 @@ class PillowRenderer:
             page.warnings.append(f"얼굴 찾기를 건너뜀: {e}")
             return []
 
-    def _draw_rows(self, img: Image.Image, page: Page, r: Region) -> bool:
+    def _draw_rows(self, img: Image.Image, page: Page, r: Region, original: Image.Image | None = None) -> bool:
         """여백에 가로로 쓴 글(r.says)을 원문 자리에 말마다 원문 색으로 쓴다(rows.py). 그렸으면 True."""
-        if not r.says or r.kind != "free_text":
+        x1, y1, x2, y2 = (max(0, v) for v in r.box)
+        if not r.says or r.kind != "free_text" or (
+                original is not None and light_rows_on_dark(np.asarray(original.convert("RGB").crop((x1, y1, x2, y2))))):
             return False
         plain = self.pick_font(Region(id=-1, kind="free_text", box=[0, 0, 1, 1]))[0]
         said = [t for _, t in _spoken(r)] if r.said else [r.text_ko]
@@ -480,7 +489,8 @@ class PillowRenderer:
         if cap:                                     # 같은 묶음(겹친 말풍선)의 글자 크기를 맞춘다
             base = max(minimum, min(base, cap))
         dots = dots_only(r.text_ko)
-        if not dots and r.poly and r.writing == "auto" and self._draw_poly(img, r, font_path, base, minimum,
+        said = self.voices.get(id(r))
+        if not dots and not said and r.poly and r.writing == "auto" and self._draw_poly(img, r, font_path, base, minimum,
                                                                            ratio, fill, stroke_fill):
             return
 
@@ -488,6 +498,10 @@ class PillowRenderer:
             size, line = self._fit_dots(r.text_ko, font_path, box_w, box_h,
                                          int(min(base * DOTS_GROW, page.height * rc.font_ratio * 2 * fscale)))
             lines, overflow = [line], False
+        elif said:
+            size, tagged, overflow = fit_parts([t for t, _ in said], font_path, box_w, box_h, base, minimum,
+                                               rc.line_spacing, fallback=self.fallback_path, word_minimum=word_min)
+            lines = [t for _, t in tagged]
         else:
             size, lines, overflow = fit_text(r.text_ko, font_path, box_w, box_h, base, minimum,
                                              rc.line_spacing, fallback=self.fallback_path, word_minimum=word_min)
@@ -516,18 +530,30 @@ class PillowRenderer:
         if dots:                                    # 점은 글줄 바닥에 붙어 있어 줄로 맞추면 말풍선 아래로 처진다
             ink = font(font_path, S).getbbox(lines[0])
             top = my - (ink[1] + ink[3]) / 2
+        layers: dict[int, Image.Image] = {}          # 말마다 색이 다르면 말 번호 → 그 말의 글자 마스크
         for i, (line, lw) in enumerate(zip(lines, widths)):
             self._glyph_masks(stroke_m, fill_m, mx - lw / 2, top + i * line_h, line, font_path, S, ow)
+            if said:
+                own = layers.setdefault(tagged[i][0], Image.new("L", (W, H), 0))
+                self._glyph_masks(None, own, mx - lw / 2, top + i * line_h, line, font_path, S, 0)
 
         if stroke_m is not None:
             stroke_m = fill_pinholes(stroke_m, fill_m, S)
-        masks = [m for m in (stroke_m, fill_m) if m is not None]
+        masks = [m for m in (stroke_m, *(layers.values() or [fill_m])) if m is not None]
         if angle:
             masks = [m.rotate(angle, resample=Image.BICUBIC, expand=True) for m in masks]
         if ss > 1:
             w2, h2 = max(1, round(masks[0].width / ss)), max(1, round(masks[0].height / ss))
             masks = [m.resize((w2, h2), Image.LANCZOS) for m in masks]
         px, py = round(cx - masks[0].width / 2), round(cy - masks[0].height / 2)
+        if said:                                    # 원문 색은 흰 외곽선 글씨에서만 잰다(placement.voices)
+            looks = [self.colors(r.model_copy(update={"text_rgb": c, "outline_rgb": None, "text_color": "outline"}))
+                     for _, c in said]
+            if stroke_m is not None:
+                img.paste(looks[0][1], (px, py), masks[0])
+            for k, m in zip(layers, masks[-len(layers):]):
+                img.paste(looks[k][0], (px, py), m)
+            return
         if stroke_m is not None:
             img.paste(stroke_fill, (px, py), masks[0])
         img.paste(fill, (px, py), masks[-1])

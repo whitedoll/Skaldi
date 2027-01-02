@@ -140,6 +140,42 @@ def _find_columns(rgb: np.ndarray, ink: np.ndarray, area_weighted: bool = True) 
     return cols, g
 
 
+def light_rows_on_dark(rgb: np.ndarray) -> bool:
+    """어두운 바탕에 밝은 글자로 가로로 쓴 글(인물 소개 판, 상태 창)인가. 흰 외곽선을 두른 검은 글씨는 아니다.
+
+    find_columns 는 세로쓰기를 재는 것이라 이런 글에서는 글자 사이의 어두운 틈을 '흰 둘레를 두른 검은 글자'로 잰다.
+    그 값을 믿으면 그림 위 글로 보고 판 밖으로 옮기고(Takeda SS 2편 002·009쪽: 상자 위로 170px) 검정으로 그렸다.
+    흰 외곽선은 검은 획을 가두므로, 밝은 조각이 가둔 넓이가 작을 때만 밝은 글자로 본다."""
+    h, w = rgb.shape[:2]
+    if min(h, w) < 16 or w < 0.7 * h:
+        return False
+    lum = rgb.astype(np.float32) @ np.array([0.299, 0.587, 0.114], np.float32)
+    light = lum > 190
+    if (lum < 70).mean() < 0.65 or not 0.03 < light.mean() < 0.35:
+        return False
+    n, lab, st, _ = cv2.connectedComponentsWithStats(light.astype(np.uint8), connectivity=8)
+    keep = [i for i in range(1, n) if st[i][4] >= 8 and max(st[i][2], st[i][3]) <= 0.3 * max(h, w)]
+    if len(keep) < 4:
+        return False
+    ink = np.isin(lab, keep)
+    if ink.sum() < 0.7 * light.sum():               # 밝은 그림이 섞였다
+        return False
+    n, lab, st, _ = cv2.connectedComponentsWithStats((~ink).astype(np.uint8), connectivity=4)
+    edge = set(np.concatenate([lab[0], lab[-1], lab[:, 0], lab[:, -1]]).tolist())
+    if sum(st[i][4] for i in range(1, n) if i not in edge) > 0.15 * ink.sum():
+        return False
+    if w >= 2.5 * h:                                # 한 줄짜리 제목
+        return True
+
+    def gaps(v: np.ndarray) -> float:
+        on = np.flatnonzero(v)
+        v = v[on[0]:on[-1] + 1]
+        return float((v < 0.12 * np.percentile(v, 90)).mean())
+
+    between = gaps(ink.sum(1))                      # 글줄 사이의 빈틈. 가로쓰기는 줄 사이가, 세로쓰기는 열 사이가 빈다
+    return between >= 0.25 and between >= 1.8 * gaps(ink.sum(0))
+
+
 def dominant_colors(cols: list[Column]) -> tuple[list[int], list[int] | None]:
     """(글자 채움 색, 둘레 색). 조각이 많은 열의 값을 따른다."""
     main = max(cols, key=lambda c: c.n)
@@ -158,6 +194,79 @@ def glyph_size(cols: list[Column], g: float) -> int:
     0.9 를 곱하고, 조각 크기로 잰 값(g)과 크게 어긋나지 않게 묶는다."""
     widths = [c.x2 - c.x1 for c in cols if c.n >= 3] or [c.x2 - c.x1 for c in cols]
     return int(np.clip(0.9 * float(np.median(widths)), 0.8 * g, 1.3 * g))
+
+
+def drop_ghosts(cols: list[Column], g: float) -> list[Column]:
+    """열과 열 사이의 잔조각이 열로 잡힌 것을 뺀다.
+
+    글자 폭보다 가까이 붙은 두 열은 있을 수 없으므로 조각이 적은 쪽이 가짜다. 가짜 열의 상자는 양옆 열의 글자를 반씩
+    담아, 열마다 읽으면 옆줄이 한 번 더 읽히고 번역에도 그 줄이 두 번 나왔다(Takeda SS 2편 008·011·014·023쪽)."""
+    cols = sorted(cols, key=lambda c: c.peak)
+    if len(cols) < 3:
+        return cols
+    glyph = min(g, float(np.median([c.x2 - c.x1 for c in cols])))
+    while len(cols) > 2:
+        near = [(a, b) for a, b in zip(cols, cols[1:]) if b.peak - a.peak < 0.9 * glyph]
+        if not near:
+            break
+        ghost = min((c for pair in near for c in pair), key=lambda c: c.n)
+        cols = [c for c in cols if c is not ghost]
+    return cols
+
+
+def short_edges(rgb: np.ndarray, cols: list[Column], g: float) -> list[Column]:
+    """맨 왼쪽·오른쪽 열에서 꼭 한 칸 옆에 있는 짧은 열. 없으면 빈 목록.
+
+    find_columns 는 긴 열에 견줘 잉크가 12% 도 안 되면 열로 보지 않아, 긴 대사 끝에 붙은 두세 글자짜리 대답이 통째로
+    빠졌다(Takeda SS 2편 008쪽: 10%). 기준을 낮추면 잡티가 열이 되므로, 열 간격이 맞고 첫 글자 높이가 다른 열과
+    나란하며 글자 크기 조각이 이어진 곳만 본다. 그래도 그림일 수 있으니 부르는 쪽이 읽어 보고 정한다."""
+    cols = sorted(cols, key=lambda c: c.peak)
+    if len(cols) < 3 or g <= 0:
+        return []
+    step = pitch(cols, g)
+    if not 0.9 * g <= step <= 2.5 * g:
+        return []
+    a = rgb.astype(np.float32)
+    ink = a @ np.array([0.299, 0.587, 0.114], np.float32) < INK_LUM
+    top, color, H, W = float(np.median([c.y1 for c in cols])), cols[len(cols) // 2].halo, *ink.shape
+    out = []
+    for peak in (cols[0].peak - step, cols[-1].peak + step):
+        x1, x2 = int(peak - 0.5 * step), int(peak + 0.5 * step)
+        y1, y2 = max(0, int(top - 0.5 * g)), H
+        if peak - 0.4 * g < 0 or peak + 0.4 * g > W:
+            continue
+        x1, x2 = max(0, x1), min(W, x2)
+        n, lab, st, _ = cv2.connectedComponentsWithStats(ink[y1:y2, x1:x2].astype(np.uint8), connectivity=8)
+        # 옆 열이나 그림에 걸친 조각은 창 가장자리에 닿는다
+        parts = sorted((int(st[i][1]), int(st[i][1] + st[i][3]), i) for i in range(1, n)
+                       if st[i][4] >= 8 and 0.15 * g <= max(st[i][2], st[i][3]) <= 1.6 * g
+                       and st[i][0] > 0 and st[i][0] + st[i][2] < x2 - x1 and st[i][1] > 0)
+        if not parts or parts[0][0] + y1 > top + g:
+            continue
+        end, run = parts[0][1], []
+        for p in parts:                             # 글자 하나 넘게 비면 거기서 끝난 것이다
+            if p[0] - end > g:
+                break
+            run.append(p)
+            end = max(end, p[1])
+        ids = [i for *_, i in run]
+        big = [i for i in ids if max(st[i][2], st[i][3]) >= 0.5 * g]
+        if len(big) < 2:
+            continue
+        glyph = np.isin(lab, ids)
+        ring = cv2.dilate(glyph.astype(np.uint8), np.ones((3, 3), np.uint8), iterations=max(2, int(0.08 * g))).astype(bool)
+        ring &= ~glyph & ~ink[y1:y2, x1:x2]
+        if ring.sum() < 20:
+            continue
+        crop = rgb[y1:y2, x1:x2]
+        halo = np.median(crop[ring], axis=0)
+        if color is None or np.linalg.norm(halo - np.array(color)) > 40:      # 바탕이 다르면 그림이다
+            continue
+        out.append(Column(x1=x1 + int(min(st[i][0] for i in ids)), x2=x1 + int(max(st[i][0] + st[i][2] for i in ids)),
+                          y1=y1 + run[0][0], y2=y1 + end, peak=int(round(peak)),
+                          rgb=tuple(int(v) for v in np.median(crop[np.isin(lab, big)], axis=0)), n=len(big),
+                          halo=tuple(int(v) for v in halo)))
+    return out
 
 
 def column_boxes(box: list[int], cols: list[Column], g: float, page_w: int, page_h: int) -> list[list[int]]:
