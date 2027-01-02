@@ -9,7 +9,7 @@ import cv2
 import numpy as np
 from PIL import Image, ImageDraw
 
-from ..columns import glyph_size, is_vertical_block, light_rows_on_dark, measure
+from ..columns import glyph_size, is_vertical_block, light_row_height, light_rows_on_dark, measure
 from ..config import Config
 from ..erase import poly_mask, region_target_box
 from ..faces import FaceFinder, face_model_path
@@ -369,7 +369,13 @@ class PillowRenderer:
                 r.src_font_size = None
                 continue
             size = None
-            if original is not None and is_vertical_block(r.box):
+            if original is not None and r.kind == "free_text" and not r.angle:
+                # 목차·인물 소개는 줄 높이를 바로 잰다. 글자 수로 어림하면 줄 끝이 비었거나 밑줄이 든 상자마다 크기가 달라진다
+                x1, y1, x2, y2 = (max(0, v) for v in r.box)
+                size = light_row_height(np.asarray(original.convert("RGB").crop((x1, y1, x2, y2))))
+                if size and r.text_ja.isascii():        # 영문·숫자는 같은 크기의 한자·가나보다 낮다(목차의 'P150': 50 대 65)
+                    size = round(1.3 * size)
+            if size is None and original is not None and is_vertical_block(r.box):
                 cols, g = measure(original, r.box)
                 # 글자 서너 개짜리 열('はいっ……')은 작은 っ·점이 조각 크기를 끌어내려 작게 잡힌다(36px).
                 # 글자 셋 이상인 열이 있을 때만 믿는다

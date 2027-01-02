@@ -140,32 +140,63 @@ def _find_columns(rgb: np.ndarray, ink: np.ndarray, area_weighted: bool = True) 
     return cols, g
 
 
+ENCLOSED = 0.25         # 밝은 글자가 가둔 어두운 자리의 상한(글자 넓이 대비). 目·口 가 많은 글은 0.15 를 넘는다
+
+
 def light_rows_on_dark(rgb: np.ndarray) -> bool:
-    """어두운 바탕에 밝은 글자로 가로로 쓴 글(인물 소개 판, 상태 창)인가. 흰 외곽선을 두른 검은 글씨는 아니다.
+    """어두운 바탕에 밝은 글자로 가로로 쓴 글(인물 소개 판, 상태 창, 목차)인가. 흰 외곽선을 두른 검은 글씨는 아니다."""
+    return light_row_height(rgb) is not None
+
+
+def light_row_height(rgb: np.ndarray) -> int | None:
+    """어두운 바탕에 밝은 글자로 가로로 쓴 글이면 글줄의 높이(px), 아니면 None.
 
     find_columns 는 세로쓰기를 재는 것이라 이런 글에서는 글자 사이의 어두운 틈을 '흰 둘레를 두른 검은 글자'로 잰다.
     그 값을 믿으면 그림 위 글로 보고 판 밖으로 옮기고(Takeda SS 2편 002·009쪽: 상자 위로 170px) 검정으로 그렸다.
-    흰 외곽선은 검은 획을 가두므로, 밝은 조각이 가둔 넓이가 작을 때만 밝은 글자로 본다."""
+    흰 외곽선은 검은 획을 가두므로, 밝은 조각이 가둔 넓이가 작을 때만 밝은 글자로 본다.
+
+    바탕이 아주 어둡지 않아도(밝기 60~115) 한 가지 색으로 고르면 받는다. 목차의 바탕이 위에서 아래로 어두워져 아래쪽
+    줄만 흰 글로 보았고, 위쪽 줄은 같은 65px 글자를 4~95px 로 쟀다(Kouhai Police 002쪽). 줄 밑의 긴 밑줄은 세지 않는다."""
     h, w = rgb.shape[:2]
     if min(h, w) < 16 or w < 0.7 * h:
-        return False
+        return None
     lum = rgb.astype(np.float32) @ np.array([0.299, 0.587, 0.114], np.float32)
     light = lum > 190
-    if (lum < 70).mean() < 0.65 or not 0.03 < light.mean() < 0.35:
-        return False
+    if not 0.03 < light.mean() < 0.35:
+        return None
+    if (lum < 70).mean() < 0.65:
+        low, high = np.percentile(lum[~light], [10, 90])
+        if high > 150 or high - low > 40:
+            return None
     n, lab, st, _ = cv2.connectedComponentsWithStats(light.astype(np.uint8), connectivity=8)
+    rules = [i for i in range(1, n) if st[i][2] > 0.3 * max(h, w) and st[i][2] >= 8 * st[i][3]]
+    light &= ~np.isin(lab, rules)
     keep = [i for i in range(1, n) if st[i][4] >= 8 and max(st[i][2], st[i][3]) <= 0.3 * max(h, w)]
     if len(keep) < 4:
-        return False
+        return None
     ink = np.isin(lab, keep)
     if ink.sum() < 0.7 * light.sum():               # 밝은 그림이 섞였다
-        return False
+        return None
     n, lab, st, _ = cv2.connectedComponentsWithStats((~ink).astype(np.uint8), connectivity=4)
     edge = set(np.concatenate([lab[0], lab[-1], lab[:, 0], lab[:, -1]]).tolist())
-    if sum(st[i][4] for i in range(1, n) if i not in edge) > 0.15 * ink.sum():
-        return False
-    if w >= 2.5 * h:                                # 한 줄짜리 제목
-        return True
+    if sum(st[i][4] for i in range(1, n) if i not in edge) > ENCLOSED * ink.sum():
+        return None
+    runs = np.diff(np.concatenate([[0], (ink.mean(1) > 0.01).astype(np.int8), [0]]))
+    tall = np.where(runs == -1)[0] - np.where(runs == 1)[0]
+    if not len(tall):
+        return None
+    height = int(np.median(tall[tall >= 0.6 * tall.max()]))
+    across = np.flatnonzero(ink.any(0))
+    if w >= 2.5 * h or len(tall) == 1 and across[-1] - across[0] >= 2 * height:      # 한 줄짜리 제목, 쪽 번호
+        return height
+
+    # 높이가 같은 줄이 셋 이상 넉넉히 떨어져 있고 글자가 옆으로 이어지면 가로쓰기다. 줄 끝이 들쭉날쭉한 짧은 글은
+    # 아래의 빈틈 비율로는 안 갈렸다. 세로쓰기는 열 사이가 비어 옆으로 이어지지 않는다
+    tops, ends = np.where(runs == 1)[0], np.where(runs == -1)[0]
+    if len(tall) >= 3 and tall.min() >= 0.85 * tall.max() and (tops[1:] - ends[:-1]).min() >= 0.2 * height:
+        side = np.diff(np.concatenate([[0], ink.any(0).astype(np.int8), [0]]))
+        if (np.where(side == -1)[0] - np.where(side == 1)[0]).max() >= 3 * height:
+            return height
 
     def gaps(v: np.ndarray) -> float:
         on = np.flatnonzero(v)
@@ -173,7 +204,7 @@ def light_rows_on_dark(rgb: np.ndarray) -> bool:
         return float((v < 0.12 * np.percentile(v, 90)).mean())
 
     between = gaps(ink.sum(1))                      # 글줄 사이의 빈틈. 가로쓰기는 줄 사이가, 세로쓰기는 열 사이가 빈다
-    return between >= 0.25 and between >= 1.8 * gaps(ink.sum(0))
+    return height if between >= 0.25 and between >= 1.8 * gaps(ink.sum(0)) else None
 
 
 def dominant_colors(cols: list[Column]) -> tuple[list[int], list[int] | None]:

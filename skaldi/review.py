@@ -34,6 +34,7 @@ from PIL import Image
 from .config import Config
 from .llm import TOKENS, extract_json
 from .normalize import normalize_ko
+from .ocr import _norm
 from .page import Page, Region
 from .terms import Term, breaks_terms, find_terms, fix_wrong, terms_prompt
 from .providers import NAMES, call_cli, command, provider, sends_page, split_model
@@ -671,9 +672,11 @@ def review_page(cfg: Config, page: Page, original: Path, rendered: Path, terms: 
 def misread(ja: str, r: Region) -> bool:
     """검수가 조각 그림에서 다시 읽은 원문이 엉뚱한 글인가.
 
-    긴 글을 줄여 보낸 조각은 글자가 뭉개져 모델이 없는 글을 지어냈다(Takeda SS 2편 008·012쪽: 판독과 일치도 0.05,
-    250자가 121자로). 서로 다른 두 판독기가 비슷하게 읽은 긴 글은 둘 다 틀렸을 리 없으므로 그쪽을 믿는다."""
-    if len(r.text_ja) < 30 or r.ocr_conf is None or r.ocr_conf < 0.7:
+    긴 글을 줄여 보낸 조각은 글자가 뭉개져 모델이 없는 글을 지어냈고(Takeda SS 2편 008·012쪽: 판독과 일치도 0.05,
+    250자가 121자로), 여러 조각을 함께 보내면 다른 조각의 글을 답하기도 한다(Kouhai Police 002쪽: 목차 한 줄이 다른 쪽의
+    대사로, PERU 059·060쪽: 두 글이 서로 바뀜). 서로 다른 두 판독기가 비슷하게 읽은 글은 둘 다 통째로 틀렸을 리
+    없으므로 그쪽을 믿는다. 몇 글자 안 되는 외침은 우연히 맞기도 해 검수를 따른다."""
+    if len(_norm(r.text_ja)) < 10 or r.ocr_conf is None or r.ocr_conf < 0.7:
         return False
     return all(SequenceMatcher(None, ja, t, autojunk=False).ratio() < 0.3 for t in (r.text_ja, r.ocr_alt) if t)
 

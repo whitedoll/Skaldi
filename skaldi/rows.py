@@ -15,6 +15,7 @@ from dataclasses import dataclass
 import cv2
 import numpy as np
 
+from .columns import light_rows_on_dark
 from .page import Page, Region, Say
 from .textfit import text_width, wrap
 
@@ -55,6 +56,8 @@ def _main_color(px: np.ndarray) -> list[int]:
 def find_rows(img: np.ndarray, box: list[int]) -> Rows | None:
     """box(페이지 좌표) 안의 글이 고른 바탕에 가로로 쓴 어두운 글이면 줄 목록(위→아래), 아니면 None."""
     H, W = img.shape[:2]
+    if light_rows_on_dark(img[max(0, box[1]):box[3], max(0, box[0]):box[2]]):
+        return None                                 # 흰 글자다. 글자 사이의 회색 바탕을 줄로 재 앞 글자가 잘렸다
     x0, y0 = max(0, box[0] - 24), max(0, box[1] - 12)
     crop = img[y0:min(H, box[3] + 12), x0:min(W, box[2] + 24)]
     h, w = crop.shape[:2]

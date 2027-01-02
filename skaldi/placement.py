@@ -476,6 +476,20 @@ def _reading_order(regions: list[Region]) -> list[Region]:
     return rs
 
 
+def _even(ps: list[Piece], most: float = 1.15) -> None:
+    """한 덩어리였던 말들의 크기가 조금(most 배까지) 다르면 가장 작은 크기로 맞춘다. 줄은 그대로 두고 놓은 자리 가운데에서 줄인다."""
+    ps = [p for p in ps if p.at]
+    if len(ps) < 2 or max(p.size for p in ps) > most * min(p.size for p in ps):
+        return
+    small = min(p.size for p in ps)
+    for p in ps:
+        if p.size > small:
+            x1, y1, x2, y2 = p.at                   # type: ignore[misc]
+            w, h = math.ceil((x2 - x1) * small / p.size), int(small * LINE) * len(p.lines) + int(0.2 * small)
+            x, y = x1 + (x2 - x1 - w) // 2, y1 + (y2 - y1 - h) // 2
+            p.size, p.at = small, (x, y, x + w, y + h)
+
+
 def place(clean: Image.Image, original: Image.Image, page: Page, regions: list[Region], font: str,
           fallback: str | None, grow: float, faces=()) -> list[Piece]:
     """regions 의 번역문을 놓을 자리. 열을 못 재거나 놓을 곳이 없는 영역은 결과에서 빠진다(예전 방식으로 그린다)."""
@@ -610,7 +624,7 @@ def place(clean: Image.Image, original: Image.Image, page: Page, regions: list[R
     def total() -> float:
         """페이지 전체의 벌점: 글마다의 벌점 + 뒤집힌 순서 + 서로 겹친 넓이."""
         t = sum(p.cost if p.at else 50.0 for p in pieces)
-        for ks in groups:                               # 한 상자의 말들은 크기가 같아야 한다
+        for ks in groups:                               # 한 덩어리의 말들은 크기가 같아야 한다
             ms = [pieces[k].size / pieces[k].glyph for k in ks if pieces[k].at]
             t += UNEVEN * (max(ms) - min(ms)) if ms else 0.0
         for i, a in enumerate(pieces):
@@ -626,8 +640,18 @@ def place(clean: Image.Image, original: Image.Image, page: Page, regions: list[R
         return t
 
     n = len(pieces)
-    groups = [ks for r in {id(p.region): p.region for p in pieces}.values()
-              if len(ks := [k for k in range(n) if pieces[k].region is r]) > 1]
+
+    def source(p: Piece) -> tuple:
+        """원문에서 한 덩어리였던 글. 말하는 사람마다 영역이 나뉘었어도 원래 상자(split_from)가 같으면 한 덩어리다
+        (Kouhai Police 014쪽: 같은 40px 원문 셋이 48·49·32px 로 나왔다)."""
+        r = p.region
+        return ("split", r.split_from) if r.split_from is not None else ("one", id(r))
+
+    groups = [ks for key in dict.fromkeys(source(p) for p in pieces)
+              if len(ks := [k for k in range(n) if source(pieces[k]) == key]) > 1
+              # 크게 외친 말이 섞였으면 원문 크기부터 다르다
+              and max(pieces[k].glyph for k in ks) <= 1.25 * min(pieces[k].glyph for k in ks)
+              or len({id(pieces[k].region) for k in ks}) == 1 and len(ks) > 1]
 
     def solve(order: list[int], reserve: bool) -> tuple[float, list[tuple]]:
         for p in pieces:
@@ -650,8 +674,8 @@ def place(clean: Image.Image, original: Image.Image, page: Page, regions: list[R
         got = [done[1][k] for k in ks]
         ms = [g[0] / (grow * pieces[k].glyph) for k, g in zip(ks, got) if g[2]]
         mixed = any(
-            a[2] and b[2] and _order_bad(b[2][0], b[2][1], b[2][2] - b[2][0], b[2][3] - b[2][1], a[2], True, "stack")
-            for a, b in zip(got, got[1:]))
+            a[2] and b[2] and _order_bad(b[2][0], b[2][1], b[2][2] - b[2][0], b[2][3] - b[2][1], a[2], True, how(i, j))
+            for a, b, i, j in zip(got, got[1:], ks, ks[1:]))
         if ms and not mixed and min(ms) >= 0.9 and max(ms) - min(ms) <= 0.1:
             continue
         # 크기를 맞추려고 가장 작던 말까지 더 줄이지는 않는다(016쪽). 순서를 바로잡을 때만 허락한다
@@ -671,9 +695,12 @@ def place(clean: Image.Image, original: Image.Image, page: Page, regions: list[R
         p.size, p.lines, p.at, p.cost = d
     # 말이 많아 자리가 모자라면 뒷말이 앞말 위로 올라가 거꾸로 읽힌다(Takeda SS 2편 010쪽: 일곱 말 중 셋째가 맨 위로).
     # 그런 상자는 옮기지 않고 원문 상자 안에 차례대로 쌓게 두고(pillow_renderer), 나머지만 그 자리를 비켜 다시 놓는다
-    upside = {id(pieces[a].region) for ks in groups for n, a in enumerate(ks) for b in ks[n + 1:] if _above(pieces[b].at, pieces[a].at)}
+    upside = {id(pieces[a].region) for ks in groups for n, a in enumerate(ks) for b in ks[n + 1:]
+              if pieces[a].region is pieces[b].region and _above(pieces[b].at, pieces[a].at)}
     if upside:
         rest = [r for r in regions if id(r) not in upside]
         return place(clean, original, page, rest, font, fallback, grow, faces) if rest else []
+    for ks in groups:
+        _even([pieces[k] for k in ks])
     lost = {id(p.region) for p in pieces if not p.at}
     return [p for p in pieces if id(p.region) not in lost]

@@ -1134,7 +1134,10 @@ class Eraser:
                 x1, y1, x2, y2 = _clip(r.box, w, h, 0)
                 if light_rows_on_dark(src[y1:y2, x1:x2]):
                     r.target_box, r.body_box, r.text_color = [x1, y1, x2, y2], None, "white"
-                    r.text_rgb, r.outline_rgb = [255, 255, 255], None
+                    # 노란 글씨처럼 밝고 색이 있는 글은 잰 색을 그대로 둔다
+                    if not (r.text_rgb and max(r.text_rgb) - min(r.text_rgb) > 40 and sum(r.text_rgb) > 384):
+                        r.text_rgb = [255, 255, 255]
+                    r.outline_rgb = None
         assign_target_boxes(page, self.cfg)
         for r in page.regions:                    # 그림 위 이웃 글과 상자가 겹쳐도 판 글은 판을 다 쓴다(C101 016쪽: 절반만 썼다)
             if v := veils.get(id(r)):
@@ -1929,6 +1932,17 @@ def _separate_leftovers(regions: list[Region], min_w: int = 24) -> None:
                 continue
             ov = min(ax2, bx2) - max(ax1, bx1)
             if ov <= 0:
+                continue
+            # 위아래로 놓인 두 글이 살짝 스치면 위아래로 물러난다. 좌우로 나누면 5px 겹친 제목과 본문이 폭을 반씩 잃었다
+            # (Kouhai Police 003쪽)
+            oh = min(ay2, by2) - max(ay1, by1)
+            if oh < 0.3 * min(ay2 - ay1, by2 - by1) and oh * min(ax2 - ax1, bx2 - bx1) < ov * min(ay2 - ay1, by2 - by1):
+                cut = (oh + 1) if (a_fixed or b_fixed) else (oh // 2 + 1)
+                up, dn = (a, b) if ay1 + ay2 <= by1 + by2 else (b, a)
+                if not _in_bubble(up):
+                    up.target_box = [*up.target_box[:3], up.target_box[3] - cut]
+                if not _in_bubble(dn):
+                    dn.target_box = [dn.target_box[0], dn.target_box[1] + cut, *dn.target_box[2:]]
                 continue
             # 한쪽이 고정이면 다른 쪽이 겹침을 다 물러난다
             cut = (ov + 1) if (a_fixed or b_fixed) else (ov // 2 + 1)
