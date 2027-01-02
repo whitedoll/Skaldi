@@ -334,6 +334,22 @@ class HandFont(unittest.TestCase):
         self.assertEqual([t for t, p in runs if p == path], ["가"])      # 하트도 둥근 모양을 쓰려고 대체 글꼴로 보낸다
 
 
+class OneHandFont(unittest.TestCase):
+    """외침·소리도 손글씨 대사와 같은 글꼴로 그린다. 붓글꼴로 따로 그려 한 책에 손글씨가 두 가지였다."""
+
+    def test_shouts_follow_the_configured_hand_font(self):
+        from skaldi import letter_local as LL
+        from skaldi import lettering as LT
+        path, hand = LT.hand_font(load_config(None))
+        self.assertIn("Mindeulleholssi", path)
+        fonts = {hand: path, LT.HEART_FONT: "fonts/sfx/Jua-Regular.ttf", LL.PLAIN_FONT: "fonts/NanumSquareRoundR.ttf"}
+        d = {"style": "hand", "box": [0, 0, 100, 400], "fill": None}
+        us = [("가", True), ("큥", False), ("♥", True)]
+        svg = LL.region_svg(d, us, fonts, {"bold": False, "pos": [[100, 0]] * 3}, "", hand=hand, least=0.032)
+        used = [t.split('"')[0] for t in svg.split('font-family="')[1:]]
+        self.assertEqual(used, [hand, LL.PLAIN_FONT, LT.HEART_FONT])     # 없는 글자와 하트는 다른 글꼴이 맡는다
+
+
 class ReviewGuard(unittest.TestCase):
     JA = "昨日の夜は雨が降っていたので、みんなで家の中で本を読んで過ごしました。とても楽しかったです。"
 

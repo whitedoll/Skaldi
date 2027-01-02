@@ -37,6 +37,7 @@ _FONT_NOTES = {
     "Gaegu": "동글동글한 손글씨(굵게), ♡ 없음",
     "Nanum Brush Script": "붓글씨",
     "Nanum Pen": "펜글씨",
+    "Hakgyoansim Mindeulleholssi R": "높이·기울기가 들쭉날쭉한 손글씨",
     "NanumSquareRound": "둥근 고딕(400/700/800)",
     "NanumGothic": "각진 고딕",
     "Noto Sans KR": "고딕 가변 100~900",
@@ -49,8 +50,8 @@ _PROMPT = """일본 만화 한 페이지의 외침·신음·효과음 글자를 
 목표: 반듯한 글꼴로 '쓴' 느낌이 아니라 붓펜으로 빠르게 '그린' 손글씨 느낌. 원본 조각의 흐름·크기·기울기를 따른다.
 - style 이 plain 인 영역(원문이 인쇄체 — 후기·설명문 같은 긴 글)은 손글씨로 쓰지 않는다: 'NanumSquareRound'(400)로 원문처럼
   반듯하게 여러 줄로, 원문 글자 크기로 쓴다(기울기·크기 변화 없이). 아래 붓·크기 변화 규칙은 그 밖의 영역에만 쓴다.
-- 글꼴은 모두 'Nanum Brush Script'(붓펜 손글씨)로 통일한다. 이 글꼴은 획이 가늘다 — 굵은 원문이면 같은 색 stroke(글자
-  크기의 4~8%, stroke-linejoin round)를 채움 아래에 깔아 획을 두껍게 한다. ♡·♥ 는 이 글꼴에 없으니 하트를 쓰는 <text> 에는
+- 글꼴은 모두 '{hand}'(손글씨)로 통일한다. 이 글꼴은 획이 가늘다 — 굵은 원문이면 같은 색 stroke(글자
+  크기의 4~8%, stroke-linejoin round)를 채움 아래에 깔아 획을 두껍게 한다. ♡·♥ 는 이 글꼴 것을 쓰지 않는다 — 하트를 쓰는 <text> 에는
   반드시 font-family="Jua" 를 붙인다.
   거칠기 필터(feTurbulence·feDisplacementMap)는 쓰지 않는다 — 획이 부서져 읽기 어려웠다.
 - 글자 크기를 과감하게 바꿔 자리를 채운다(글자를 하나씩 <text> 로). 글자마다 크기를 원문 글자 크기의 0.6~1.8 배 사이에서
@@ -265,6 +266,16 @@ def erase(cfg: Config, eraser, original: Image.Image, rendered: Image.Image, pag
 def _font_files(cfg: Config) -> list[str]:
     root = cfg.abs(Path("fonts"))
     return [str(p.resolve()) for p in sorted(root.rglob("*.tt[fc]"))]
+
+
+def hand_font(cfg: Config) -> tuple[str, str]:
+    """외침·소리를 그리는 손글씨 글꼴의 (파일, 이름). 손글씨 대사와 같은 글꼴(render.fonts.hand)이라 한 책의 손글씨가 섞이지 않는다."""
+    from PIL import ImageFont
+
+    path = cfg.abs(Path(cfg.render.fonts.get("hand") or "fonts/NanumBrushScript-Regular.ttf"))
+    if not path.exists():
+        path = cfg.abs(Path("fonts/NanumBrushScript-Regular.ttf"))
+    return str(path), ImageFont.truetype(str(path), 20).getname()[0]
 
 
 def _font_list(files: list[str]) -> str:
@@ -541,7 +552,7 @@ def request(cfg: Config, original: Image.Image, erased: Image.Image | None, rs: 
     template = _PROMPT
     if rules:
         template = _PROMPT.split("SVG 규칙:")[0].replace(_TWO_IMAGES, "첫 이미지는 원본이다({scale:.2f} 배)")
-    text = template.format(target=cfg.translate.target_lang, scale=min(1.0, rc.image_long_side / max(w, h)),
+    text = template.format(hand=hand_font(cfg)[1], target=cfg.translate.target_lang, scale=min(1.0, rc.image_long_side / max(w, h)),
                            items=json.dumps(listing(rs), ensure_ascii=False), w=w, h=h, fonts=_font_list(files),
                            ref_note=", 마지막은 참고 식자 예시(다른 작품의 한국어판 — 이런 생동감 있는 손글씨 식자 느낌을 낸다)" if ref else "")
     content = [_image_block(im, rc.image_long_side) for im in ((original,) if rules else (original, erased))]

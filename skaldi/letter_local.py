@@ -19,6 +19,7 @@ from PIL import Image
 from . import lettering as LT
 from .config import Config
 from .page import Page, Region
+from .textfit import has_glyph
 
 STAGE = "로컬 식자"
 GROUP = 6                       # 한 번에 보낼 영역 수. 더 많으면 letter_local_ctx 를 넘는다
@@ -221,12 +222,29 @@ def _fill(size: list[float], us: list[str], starts: list[bool], inks: list[tuple
     return out, tall
 
 
-BRUSH_FONT, PLAIN_FONT = "Nanum Brush Script", "NanumSquareRound"
-BRUSH_W, BRUSH_INK = 0.06, 0.10          # 붓글꼴(Nanum Brush Script)의 획 두께와 글자 하나의 잉크 넓이(글자 크기 1 기준, 잰 값)
+PLAIN_FONT = "NanumSquareRound"
 MAX_BOLD, MAX_LEAN = 0.06, 0.25          # 덧댈 획의 상한(더 두꺼우면 ㅇ 안이 메워진다), 글줄 기울기(가로/세로)의 상한
 UPRIGHT = (-8.0, 6.0)                    # 곧게 선 글자의 (가로획, 세로획) 각도(도). 인쇄체 あ 를 잰 값이라 여기를 0 으로 본다
 MAX_RISE, MAX_SLANT = (-20.0, 10.0), (-12.0, 15.0)      # 가로획을 기울이는 범위(- 가 오른쪽 위로), 세로획을 눕히는 범위(+ 가 '/')
 _KANA = re.compile(r"[^\W\d_]|[♡♥❤]")
+
+
+@lru_cache(maxsize=4)
+def _gauge(path: str) -> tuple[float, float]:
+    """손글씨 글꼴의 (획 두께, 글자 하나의 잉크 넓이). 글자 크기 1 기준. 원문만큼 굵게 덧댈 획을 정하는 데 쓴다."""
+    from PIL import ImageDraw, ImageFont
+
+    font, area, wide = ImageFont.truetype(path, 200), [], []
+    for ch in "가나다라마바사아자차카타파하안돼이봐여기오효응으후우버려어니을를했지":
+        im = Image.new("L", (400, 400))
+        ImageDraw.Draw(im).text((200, 280), ch, 255, font=font, anchor="ms")
+        a = (np.asarray(im) > 128).astype(np.uint8)
+        d = cv2.distanceTransform(a, cv2.DIST_L2, 5)
+        ridge = d[(d >= cv2.dilate(d, np.ones((3, 3)))) & (d > 1)]
+        if len(ridge):
+            area.append(a.sum() / 200 ** 2)
+            wide.append(2 * float(np.median(ridge)) / 200)
+    return (float(np.mean(wide)), float(np.mean(area))) if area else (0.06, 0.10)
 
 
 def _stroke_tilt(ink: np.ndarray) -> tuple[float, float]:
@@ -286,11 +304,13 @@ def _turn(u: str, x: float, y: float, r: float, look: tuple | None, tall: float 
 
 
 def region_svg(d: dict[str, Any], us: list[tuple[str, bool]], fonts: dict[str, str], ans: dict[str, Any], outline: str,
-               look: tuple[float, float, float, float, np.ndarray] | None = None, heart: float | None = None) -> str:
-    """영역 하나의 <text> 들. us 는 _split 의 결과, fonts 는 글꼴 이름 → 파일. 테두리는 모든 글자 채움 아래에 먼저 깐다. look(source_look)이 있으면 굵기·줄 방향·글자 기울기를 원문에 맞춘다."""
+               look: tuple[float, float, float, float, np.ndarray] | None = None, heart: float | None = None,
+               hand: str = "Nanum Brush Script", least: float = 0.0) -> str:
+    """영역 하나의 <text> 들. us 는 _split 의 결과, fonts 는 글꼴 이름 → 파일. hand 는 손글씨 글꼴 이름(그 글꼴에 없는 글자는 고딕),
+    least 는 늘 덧댈 획(글자 크기 대비). 테두리는 모든 글자 채움 아래에 먼저 깐다. look(source_look)이 있으면 굵기·줄 방향·글자 기울기를 원문에 맞춘다."""
     plain = d["style"] == "plain"
     chars = [u for u, _ in us]
-    names = [LT.HEART_FONT if u in LT.HEARTS else PLAIN_FONT if plain else BRUSH_FONT for u in chars]
+    names = [LT.HEART_FONT if u in LT.HEARTS else PLAIN_FONT if plain or not all(has_glyph(fonts[hand], c) for c in u) else hand for u in chars]
     tilt = [0.0 if plain else max(-25.0, min(25.0, float(r))) for _, r in ans["pos"]]
     lean = look[1] if look and d["box"][3] - d["box"][1] >= d["box"][2] - d["box"][0] else 0.0
     spots, tall = fill_box([1.0 if plain else max(8.0, float(s)) for s, _ in ans["pos"]], chars, [w for _, w in us],
@@ -301,8 +321,10 @@ def region_svg(d: dict[str, Any], us: list[tuple[str, bool]], fonts: dict[str, s
     pos = [(*spot, r) for spot, r in zip(spots, tilt)]
     heavy = MAX_BOLD if ans["bold"] or d["style"] == "bold" else MAX_BOLD / 2      # 원문을 잴 수 없을 때
     if look and d["style"] != "bold":                     # 그린 글씨의 잉크 넓이가 원문과 같아지는 만큼 획을 덧댄다
-        heavy = BRUSH_W * (look[0] / max(1.0, BRUSH_INK * tall * sum(p[2] ** 2 for p in pos)) - 1)
+        stroke, full = _gauge(fonts[hand])
+        heavy = stroke * (look[0] / max(1.0, full * tall * sum(p[2] ** 2 for p in pos)) - 1)
         heavy = max(MAX_BOLD / 2 if ans["bold"] else 0.0, min(MAX_BOLD, heavy))    # 굵은 원문은 글자를 키워도 가늘어지지 않게
+    heavy = max(least, heavy)
     fill = d["fill"] or "#000000"
     under, over = [], []
     for u, font, (x, y, s, r) in zip(chars, names, pos):
@@ -340,7 +362,9 @@ def design(cfg: Config, src: Path, original: Image.Image, rs: list[Region], log=
     rc.local_model, rc.local_ctx, rc.local_predict = rc.letter_local_model, rc.letter_local_ctx, 1500
     rc.local_keep_alive, rc.local_text_only = "5m", False
     files = LT._font_files(cfg)
-    fonts = {BRUSH_FONT: cfg.abs(Path("fonts/NanumBrushScript-Regular.ttf")), LT.HEART_FONT: cfg.abs(Path("fonts/sfx/Jua-Regular.ttf")),
+    path, hand = LT.hand_font(cfg)
+    least = 2 * cfg.render.font_bold.get("hand", 0.0)       # 손글씨 대사와 같은 만큼은 굵힌다(양쪽으로 불린다)
+    fonts = {hand: path, LT.HEART_FONT: cfg.abs(Path("fonts/sfx/Jua-Regular.ttf")),
              PLAIN_FONT: cfg.abs(Path("fonts/NanumSquareRoundR.ttf"))}
     fonts = {k: str(v) for k, v in fonts.items()}
     arr = np.asarray(original)
@@ -379,7 +403,7 @@ def design(cfg: Config, src: Path, original: Image.Image, rs: list[Region], log=
                         LT.closed_inside(arr, by_id[d["id"]], layout) is not None or LT.closed_strokes(arr, by_id[d["id"]], layout)):
                     line = ""                   # 흰 말풍선 안에서는 보이지 않고 말풍선 테두리만 덮는다
                 heart = source_heart(arr, d["box"], fonts[LT.HEART_FONT]) if any(u in LT.HEARTS for u, _ in c) else None
-                parts.append(region_svg(d, c, fonts, ans, line, source_look(arr, by_id[d["id"]], layout), heart))
+                parts.append(region_svg(d, c, fonts, ans, line, source_look(arr, by_id[d["id"]], layout), heart, hand, least))
         except (KeyError, TypeError, ValueError) as e:
             return None, usages, f"답 형식이 다름: {e!r}"
     svg, moved = LT.fix_hearts(LT._merge(None, "".join(parts), w, h), files, [r.box for r in rs])

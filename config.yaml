@@ -127,7 +127,7 @@ review:                         # AI 대사검수: 장마다 번역·깔끔함 �
   workers: 3                    # 동시에 검수할 장 수 (GPU 를 쓰지 않는다)
   max_cost_usd: 0               # 한 작업에서 이 금액을 넘으면 남은 장 검수를 멈춘다 (0이면 제한 없음)
   extras: true                  # 효과음·신음 손글씨 변환(GUI 체크박스, CLI --sfx/--no-sfx). 원본으로 남긴 효과음·외침·신음과
-                                # 탐지기가 놓친 글자까지 검수해, 번역할 것은 붓펜 손글씨로 다시 그린다(fonts/sfx 무료 글꼴 +
+                                # 탐지기가 놓친 글자까지 검수해, 번역할 것은 손글씨로 다시 그린다(render.fonts.hand 글꼴 +
                                 # Claude SVG, 참고 예시 refs/lettering_ref.webp). 그런 장은 약 $0.15 더 든다
   find_missed: true             # 어느 상자에도 안 든 글자를 Claude 가 찾아 보탠다
   letter_rounds: 1              # 손글씨 SVG 를 그린 뒤 보여 주고 고치게 하는 횟수(1 기본, 2 면 사용량 약 2배. GUI·--letter-rounds)
@@ -211,7 +211,7 @@ render:
   bold_stroke_ratio: 0.19       # 획 폭(거리변환 능선 중앙값×2)/글자 크기 가 이 값 이상이면 굵은 글씨로 봄
   fonts:                        # 용도 → 폰트 파일 (없는 항목은 paths.font 로 대체)
     gothic: fonts/NanumSquareRoundB.ttf
-    hand: fonts/HakgyoansimMindeulleholssi-Regular.ttf   # 학교안심 민들레홀씨. 높이·기울기가 들쭉날쭉한 손글씨
+    hand: fonts/HakgyoansimMindeulleholssi-Regular.ttf   # 학교안심 민들레홀씨. 손글씨 대사와 외침·소리에 함께 쓴다
     fallback: fonts/NanumSquareRoundB.ttf   # 손글씨 폰트에 없는 ♥ 〜 … 를 대신 그림
     plate: fonts/sfx/Jua-Regular.ttf        # 검은 얼룩 위 손글씨 대사(layout.ink_plate). 가는 펜 글씨는 얼룩에 묻힌다
   font_scale:                   # 폰트별 크기 보정
